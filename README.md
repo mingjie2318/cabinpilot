@@ -1,0 +1,105 @@
+# CabinPilot
+
+> **端侧优先的车载语音 Agent**：在弱网/断网、强安全约束下，把「说一句话」变成「跨域完成一串车控/导航/媒体任务」，并且可恢复、可审计、可评测。
+
+这不是「接个大模型 API 的聊天机器人」，重点在 Runtime：**状态机、工具 Schema 与安全门控、幂等与断点恢复、端云路由、评测闭环**。
+
+当前进度：**M0（骨架 + 契约 + Runtime 骨架 + mock 全链路）**。路线图见 [ARCHITECTURE.md](ARCHITECTURE.md)。
+
+---
+
+## 为什么值得看
+
+| 常见做法 | 这里的做法 |
+| --- | --- |
+| Prompt 里写「不要危险操作」 | 安全判定在代码里：JSON Schema + 车况策略 + 网关二次校验（fail-closed） |
+| 让模型直接调函数 | 模型只输出**意图**，Runtime 决定能不能执行、要不要确认、执行几次 |
+| 循环跑飞靠重试 | 三重预算熔断（步数/token/墙钟）+ 同签名调用只执行一次的振荡守卫 |
+| 「我觉得效果不错」 | 场景化评测集：期望终态 + 禁止动作 + 失败分类（M5 起） |
+| 只能在有网有 key 时演示 | `provider=mock` 时全链路离线确定性可跑，单测/演示/评测都用它 |
+
+## 快速开始
+
+```bash
+make setup                 # uv 创建 .venv（Python 3.11）并安装依赖
+make test                  # 29 个单测
+make demo                  # 脚本化 mock 演示，无需网络 / API key
+
+make run Q="把空调调到24度"  # 单轮
+```
+
+输出分两路：**stderr 是 trace**（状态迁移/模型/工具/预算），**stdout 是结构化结果**，同时每次 Run 落一个 `traces/<run_id>.jsonl`：
+
+```
+▶ run_started        {"utterance": "把空调调到24度", "prompt_version": "p0"}
+· state_changed      {"from": "IDLE", "to": "LISTENING"}
+· state_changed      {"from": "LISTENING", "to": "THINKING"}
+🧠 model_responded    {"tool_calls": ["set_ac_temperature"], ...}
+→ tool_call_planned  {"tool": "set_ac_temperature", "args": {"zone": "driver", "celsius": 24}}
+· state_changed      {"from": "THINKING", "to": "WAITING_TOOL"}
+· state_changed      {"from": "WAITING_TOOL", "to": "EXECUTING"}
+← tool_result        {"ok": true, "data": {"zone": "driver", "ac": {"celsius": 24.0, "fan": 1}}}
+💬 answer            {"text": "主驾已调到 24°C。"}
+✔ run_completed      {"steps": 2, "tokens": 591, "elapsed_s": 0.001}
+```
+
+## 架构
+
+```
+CLI / (M6) Web HMI ── SSE
+        │
+┌───────▼───────────────────────────────────────────────┐
+│ Agent Runtime (Python 3.11)                           │
+│  state.py    状态机：谁能进下一步，模型说了不算          │
+│  budget.py   三重预算熔断                              │
+│  loop.py     模型 → 校验 → 执行 → 再模型               │
+│  events.py   EventStream → trace.jsonl / SSE / 测试     │
+│  (M2) policy.py 风险分级 + 车况门控 + 二次确认          │
+│  (M4) checkpoint.py 幂等 + 断点恢复                    │
+├───────────────────────────────────────────────────────┤
+│ tools/registry.py  JSON Schema 校验（pydantic，extra=forbid）│
+│ tools/vehicle.py   工具实现（薄翻译层）                 │
+├───────────────────────────────────────────────────────┤
+│ llm/  mock（现在） → openai-compatible / llama.cpp（M8）│
+│ gateway/ mock（现在） → C++17 Unix Socket 网关（M3）    │
+└───────────────────────────────────────────────────────┘
+```
+
+设计取舍与不变式写在 [ARCHITECTURE.md](ARCHITECTURE.md)。
+
+## 目录
+
+```
+src/cabinpilot/
+  config.py         配置单一来源（config/default.yaml）
+  app.py            依赖装配（显式工厂，无 DI 框架）
+  cli.py            命令行入口
+  runtime/          state / budget / events / loop / prompts
+  tools/            schemas / registry / vehicle
+  llm/              base（协议）/ mock
+  gateway/          base（协议）/ mock（进程内车控模拟）
+config/             默认配置 + mock 演示脚本
+tests/              29 个单测：状态机、预算、Schema、网关、端到端 loop
+```
+
+## 路线图
+
+| 里程碑 | 内容 | 状态 |
+| --- | --- | --- |
+| M0 | 骨架 + 契约 + 状态机 + mock 全链路 | ✅ |
+| M1 | 上下文组装/压缩、Trace 结构化 | 待做 |
+| M2 | 10 个工具 + L0–L3 策略门控 + 二次确认 + 多轮槽填充 | 待做 |
+| M3 | C++17 车控网关（Unix Socket、故障注入）+ Python 适配 | 待做 |
+| M4 | SQLite + 幂等键 + `kill -9` 断点恢复 | 待做 |
+| M5 | 20 条场景评测 + 失败分类 → `make eval` | 待做 |
+| M6 | Web HMI（车况卡片 + Trace 面板）+ 演示视频 | 待做 |
+| M7 | 50 条场景 + 对抗/注入 + 迭代 | 待做 |
+| M8 | llama.cpp + Qwen3-4B + 端云路由 + 离线降级 | 待做 |
+| M9 | RAG 手册问答 / MCP server / 语音（按时间取舍） | 待做 |
+
+## 已知限制（写清楚比藏起来好）
+
+- 只有 3 个工具，且全是舒适性车控；风险分级已建模但策略层（M2）还没实现。
+- `mock` 模型是关键词规则，用于确定性测试和离线演示，**不代表真实模型能力**。
+- 目前无持久化：Run 失败即丢，恢复能力在 M4。
+- 没有延迟/成功率数字——等 M5 有评测集再填，不先编。
