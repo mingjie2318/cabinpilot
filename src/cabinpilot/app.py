@@ -1,0 +1,61 @@
+"""依赖装配。
+
+显式工厂，不用 DI 框架：一个模块就能看清「谁依赖谁」，面试也讲得清。
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+
+from cabinpilot.config import Config
+from cabinpilot.gateway.base import Gateway
+from cabinpilot.gateway.mock import MockGateway
+from cabinpilot.llm.base import LLMClient
+from cabinpilot.llm.mock import RuleLLM
+from cabinpilot.runtime.budget import Budget
+from cabinpilot.runtime.loop import AgentRuntime
+from cabinpilot.tools.registry import ToolRegistry
+from cabinpilot.tools.vehicle import build_registry
+
+
+@dataclass
+class App:
+    config: Config
+    llm: LLMClient
+    gateway: Gateway
+    tools: ToolRegistry
+    runtime: AgentRuntime
+
+
+def build_llm(config: Config) -> LLMClient:
+    provider = config.llm.provider
+    if provider == "mock":
+        return RuleLLM.from_yaml(config.mock.script)
+    # M8: openai-compatible / llama.cpp
+    raise ValueError(f"暂不支持的 llm.provider: {provider}（M8 接入真实模型）")
+
+
+def build_gateway(config: Config) -> Gateway:
+    if config.gateway.backend == "mock":
+        return MockGateway()
+    # M3: UnixSocketGateway
+    raise ValueError(f"暂不支持的 gateway.backend: {config.gateway.backend}（M3 接入 C++ 网关）")
+
+
+def create_app(config: Config | None = None, *, gateway: Gateway | None = None) -> App:
+    config = config or Config.load()
+    llm = build_llm(config)
+    gw = gateway or build_gateway(config)
+    tools = build_registry(gw)
+    runtime = AgentRuntime(
+        llm=llm,
+        tools=tools,
+        gateway=gw,
+        budget=Budget(
+            max_steps=config.runtime.max_steps,
+            max_tokens=config.runtime.max_tokens,
+            wall_clock_s=config.runtime.wall_clock_s,
+            tool_timeout_s=config.runtime.tool_timeout_s,
+        ),
+    )
+    return App(config=config, llm=llm, gateway=gw, tools=tools, runtime=runtime)
