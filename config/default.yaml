@@ -1,0 +1,28 @@
+# CabinPilot 默认配置。所有模块只读这一份，不在代码里写魔法数字。
+llm:
+  provider: mock          # mock | openai-compatible
+  model: mock-1
+  base_url: null          # provider=openai-compatible 时必填
+  api_key_env: DEEPSEEK_API_KEY
+  temperature: 0.1
+  max_tokens: 1024
+
+runtime:
+  max_steps: 12           # 模型调用次数上限
+  max_tokens: 32000       # 单次 Run 的 token 预算
+  wall_clock_s: 60        # 单次 Run 的墙钟预算
+  tool_timeout_s: 5
+  confirm_risk: L2        # >= 该等级需要用户二次确认
+  prompt_version: p0
+
+gateway:
+  backend: mock           # mock | unix（M3 接 C++ 网关）
+  socket: /tmp/cabinpilot.sock
+  timeout_s: 5
+
+trace:
+  enabled: true
+  dir: traces             # 每次 Run 一个 jsonl
+
+mock:
+  script: config/mock/demo.yaml

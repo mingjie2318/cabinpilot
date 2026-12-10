@@ -1,0 +1,66 @@
+"""配置加载：单一来源（config/default.yaml），任何模块都不写魔法数字。"""
+
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Literal
+
+import yaml
+from pydantic import BaseModel, Field
+
+ROOT = Path(__file__).resolve().parents[2]
+
+
+class LLMConfig(BaseModel):
+    provider: str = "mock"
+    model: str = "mock-1"
+    base_url: str | None = None
+    api_key_env: str = "DEEPSEEK_API_KEY"
+    temperature: float = 0.1
+    max_tokens: int = 1024
+
+
+class RuntimeConfig(BaseModel):
+    max_steps: int = 12
+    max_tokens: int = 32000
+    wall_clock_s: float = 60.0
+    tool_timeout_s: float = 5.0
+    confirm_risk: str = "L2"
+    prompt_version: str = "p0"
+
+
+class GatewayConfig(BaseModel):
+    backend: Literal["mock", "unix"] = "mock"
+    socket: str = "/tmp/cabinpilot.sock"
+    timeout_s: float = 5.0
+
+
+class TraceConfig(BaseModel):
+    enabled: bool = True
+    dir: Path = Path("traces")
+
+
+class MockConfig(BaseModel):
+    script: Path = Path("config/mock/demo.yaml")
+
+
+class Config(BaseModel):
+    llm: LLMConfig = Field(default_factory=LLMConfig)
+    runtime: RuntimeConfig = Field(default_factory=RuntimeConfig)
+    gateway: GatewayConfig = Field(default_factory=GatewayConfig)
+    trace: TraceConfig = Field(default_factory=TraceConfig)
+    mock: MockConfig = Field(default_factory=MockConfig)
+
+    @classmethod
+    def load(cls, path: Path | str | None = None) -> Config:
+        """从 YAML 读取配置；相对路径统一按仓库根目录解析。"""
+        cfg_path = Path(path) if path else ROOT / "config" / "default.yaml"
+        raw = yaml.safe_load(cfg_path.read_text(encoding="utf-8")) or {}
+        cfg = cls.model_validate(raw)
+        cfg.trace.dir = _resolve(cfg.trace.dir)
+        cfg.mock.script = _resolve(cfg.mock.script)
+        return cfg
+
+
+def _resolve(p: Path) -> Path:
+    return p if p.is_absolute() else (ROOT / p)

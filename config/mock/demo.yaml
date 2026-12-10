@@ -1,0 +1,15 @@
+# 脚本化 mock 模型：没有 API key / 断网时也能演示全链路。
+# 匹配规则：对最后一条用户输入做「归一化子串匹配」，从上往下，先命中先用；"*" 兜底。
+# 顺序很重要：动作类规则要排在查询类规则前面（"把温度调到24度"同时含"温度"和"调到"）。
+responses:
+  - when: ["风量"]
+    tool_call: {name: set_fan_speed, args: {zone: driver, level: 2}}
+
+  - when: ["24", "调到", "有点冷", "冷"]
+    tool_call: {name: set_ac_temperature, args: {zone: driver, celsius: 24}}
+
+  - when: ["多少度", "温度", "车况", "空调开"]
+    tool_call: {name: get_vehicle_state, args: {}}
+
+  - when: ["*"]
+    text: "（mock 模型）我还没接真实模型。现在能演示的是：查车况、调空调温度、调风量。"
