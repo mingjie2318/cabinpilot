@@ -156,3 +156,5 @@ def test_artifact_id_is_content_addressed(tmp_path):
     b = store.put("tool_result", {"x": 1})
     assert a.artifact_id == b.artifact_id
     assert a.sha256 == b.sha256
+    assert a.path == b.path
+    assert store.list() == [a.path]

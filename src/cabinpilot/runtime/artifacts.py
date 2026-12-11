@@ -8,7 +8,6 @@ from __future__ import annotations
 
 import hashlib
 import json
-import uuid
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -35,16 +34,21 @@ class ArtifactStore:
 
     def put(self, kind: str, payload: Any) -> Artifact:
         raw = json.dumps(payload, ensure_ascii=False, sort_keys=True, default=str)
-        digest = hashlib.sha256(raw.encode("utf-8")).hexdigest()
+        encoded = raw.encode("utf-8")
+        digest = hashlib.sha256(encoded).hexdigest()
         artifact_id = f"a-{digest[:10]}"
-        path = self.dir / f"{kind}-{artifact_id}-{uuid.uuid4().hex[:4]}.json"
-        path.write_text(raw, encoding="utf-8")
+        path = self.dir / f"{kind}-{digest}.json"
+        if path.exists():
+            if path.read_text(encoding="utf-8") != raw:
+                raise RuntimeError(f"Artifact 哈希冲突: {path}")
+        else:
+            path.write_text(raw, encoding="utf-8")
         return Artifact(
             artifact_id=artifact_id,
             kind=kind,
             path=path,
             sha256=digest,
-            size=len(raw.encode("utf-8")),
+            size=len(encoded),
         )
 
     def load(self, path: Path | str) -> Any:
