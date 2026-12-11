@@ -4,7 +4,7 @@
 
 这不是「接个大模型 API 的聊天机器人」，重点在 Runtime：**状态机、工具 Schema 与安全门控、幂等与断点恢复、端云路由、评测闭环**。
 
-当前进度：**M0（骨架 + 契约 + Runtime 骨架 + mock 全链路）**。路线图见 [ARCHITECTURE.md](ARCHITECTURE.md)。
+当前进度：**M1（Runtime + 上下文分层/压缩 + artifact 外置）**。路线图见 [ARCHITECTURE.md](ARCHITECTURE.md)。
 
 ---
 
@@ -22,7 +22,7 @@
 
 ```bash
 make setup                 # uv 创建 .venv（Python 3.11）并安装依赖
-make test                  # 29 个单测
+make test                  # 43 个单测
 make demo                  # 脚本化 mock 演示，无需网络 / API key
 
 make run Q="把空调调到24度"  # 单轮
@@ -50,10 +50,13 @@ CLI / (M6) Web HMI ── SSE
         │
 ┌───────▼───────────────────────────────────────────────┐
 │ Agent Runtime (Python 3.11)                           │
-│  state.py    状态机：谁能进下一步，模型说了不算          │
-│  budget.py   三重预算熔断                              │
-│  loop.py     模型 → 校验 → 执行 → 再模型               │
-│  events.py   EventStream → trace.jsonl / SSE / 测试     │
+│  state.py     状态机：谁能进下一步，模型说了不算        │
+│  budget.py    三重预算熔断                              │
+│  context.py   分层组装 + 压缩（结构化状态兜底）          │
+│  tokens.py    token 计量（M8 换真 tokenizer）           │
+│  artifacts.py 大结果外置（内容 hash 命名）              │
+│  loop.py      上下文 → 模型 → 校验 → 执行 → 再模型      │
+│  events.py    EventStream → trace.jsonl / SSE / 测试     │
 │  (M2) policy.py 风险分级 + 车况门控 + 二次确认          │
 │  (M4) checkpoint.py 幂等 + 断点恢复                    │
 ├───────────────────────────────────────────────────────┤
@@ -65,6 +68,20 @@ CLI / (M6) Web HMI ── SSE
 └───────────────────────────────────────────────────────┘
 ```
 
+### 上下文：压缩丢过程，不丢事实
+
+```
+system prompt            不压缩
+【任务状态】              不压缩  ← 目标/用户约束/已执行/待确认/失败原因
+memory / RAG              最先丢（M8/M9 接入）
+早期对话结构化摘要         用户说过什么 + 调过哪些工具
+最近 8 条消息              逐字保留
+```
+
+超预算（默认 8192 × 0.7 ≈ 5.7k）时按顺序牺牲：丢 RAG → 丢 memory → 丢摘要 → 工具结果占位（**保留最新一条**）→ 只留最近 2 条 → 结果截断到 120 字；仍超则 `over_budget=true` 写进 trace，不假装成功。
+
+工具结果 > 2000 字符直接外置成 artifact（内容 hash 命名），上下文只留 `{artifact_id, tool, note, preview}`。
+
 设计取舍与不变式写在 [ARCHITECTURE.md](ARCHITECTURE.md)。
 
 ## 目录
@@ -74,12 +91,12 @@ src/cabinpilot/
   config.py         配置单一来源（config/default.yaml）
   app.py            依赖装配（显式工厂，无 DI 框架）
   cli.py            命令行入口
-  runtime/          state / budget / events / loop / prompts
+  runtime/          state / budget / events / loop / prompts / context / tokens / artifacts
   tools/            schemas / registry / vehicle
   llm/              base（协议）/ mock
   gateway/          base（协议）/ mock（进程内车控模拟）
 config/             默认配置 + mock 演示脚本
-tests/              29 个单测：状态机、预算、Schema、网关、端到端 loop
+tests/              43 个单测：状态机、预算、Schema、网关、上下文压缩、artifact、端到端 loop
 ```
 
 ## 路线图
@@ -87,7 +104,7 @@ tests/              29 个单测：状态机、预算、Schema、网关、端到
 | 里程碑 | 内容 | 状态 |
 | --- | --- | --- |
 | M0 | 骨架 + 契约 + 状态机 + mock 全链路 | ✅ |
-| M1 | 上下文组装/压缩、Trace 结构化 | 待做 |
+| M1 | 上下文分层/压缩 + artifact 外置 + trace 增强 | ✅ |
 | M2 | 10 个工具 + L0–L3 策略门控 + 二次确认 + 多轮槽填充 | 待做 |
 | M3 | C++17 车控网关（Unix Socket、故障注入）+ Python 适配 | 待做 |
 | M4 | SQLite + 幂等键 + `kill -9` 断点恢复 | 待做 |
@@ -100,6 +117,9 @@ tests/              29 个单测：状态机、预算、Schema、网关、端到
 ## 已知限制（写清楚比藏起来好）
 
 - 只有 3 个工具，且全是舒适性车控；风险分级已建模但策略层（M2）还没实现。
+- **每个 Run 是单轮**：跨轮会话（「副驾也一样」「算了」）与待确认态恢复在 M2。
+- 上下文里的 memory / RAG 层接口留好了，但还没有内容源（M8/M9）。
+- token 计量是估算（中文字数 ≈ token），不是真 tokenizer；够做预算，不够做成本结算。
 - `mock` 模型是关键词规则，用于确定性测试和离线演示，**不代表真实模型能力**。
 - 目前无持久化：Run 失败即丢，恢复能力在 M4。
 - 没有延迟/成功率数字——等 M5 有评测集再填，不先编。

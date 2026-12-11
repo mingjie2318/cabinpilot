@@ -125,9 +125,37 @@ ToolSpec(
 | pydantic 做 Schema | 校验与文档同源 | 依赖 pydantic；比手写 jsonschema 少一半代码 |
 | mock 优先 | 单测/评测必须确定性；演示要能离线 | mock 的能力 ≠ 真实模型能力，评测数字分开报 |
 
-## 8. 路线图上的设计位
+## 8. 上下文管理（M1 已实现）
 
-- **M1 上下文**：分层（system > 任务状态 > 工具 schema > 最近 6 轮 > 工具结果摘要 > 记忆 > RAG > 早期摘要）+ 预算 + 压缩；工具原始结果外置 artifact。
-- **M2 策略**：`Decision(allow | need_confirm | reject)`；确认后**重跑 policy** 再执行（车况可能变了）。
+**分层（高 → 低优先级）**
+
+| 优先级 | 层 | 压缩时 | 内容 |
+| --- | --- | --- | --- |
+| P0 | system prompt | 永不丢 | 角色/安全边界/输出风格（带 `prompt_version`） |
+| P0 | `TaskState` | 永不丢 | 目标 / 用户约束 / 已执行 / 待确认 / 失败原因 |
+| P2 | memory | 先丢 | 用户偏好（M8） |
+| P3 | RAG | 先丢 | Top-K 手册/POI（M9） |
+| P1 | 早期摘要 | 可丢 | 用户说过什么 + 调过哪些工具 |
+| P1 | 最近 N 条 | 最后丢 | 逐字（默认 8 条） |
+
+**预算**：`context_window_tokens × context_compress_at`（默认 8192 × 0.7 ≈ 5.7k），剩余留给输出。
+
+**压缩顺序（从最可牺牲开始）**
+
+1. `drop_rag` → 2. `drop_memory` → 3. `drop_summary` → 4. `stub_tool_results`（**保留最新一条**，其余换成 `{tool_result: omitted, artifact_id?}`）→ 5. `trim_recent`（只留最近 2 条）→ 6. `shrink_tool_results`（截到 120 字符）
+
+仍超预算 → `over_budget=true` 写进 trace；不静默截断用户输入，也不假装成功。
+
+**为什么这样设计**：压缩必然丢信息，所以关键事实不放在「聊天记录」里，而放在结构化 `TaskState` 里。丢的是过程，不是事实。**最新的工具结果是「最新证据」，最后才动。**
+
+**工具结果外置**：`len(json) > tool_result_max_chars`（默认 2000）→ 写 artifact（内容 hash 命名、按 run 分目录），上下文只留 `{artifact_id, tool, note, preview}`。好处：上下文不被大 JSON 稀释，细节仍可追（trace / artifact / 重新调工具）。
+
+**Token 计量**：中文 1 字 ≈ 1 token，ASCII 4 字符 ≈ 1 token，每条消息 +4 开销。这是**预算级精度**，不是计费级；M8 换真 tokenizer 后接口不变（`TokenCounter`）。
+
+**Trace 可见性**：每轮模型调用前发 `context_built`（各层 token 数、`dropped` 列表、`over_budget`）；`run_started` 带 `prompt_version` + `tool_schema_version`（schema hash），改 prompt/schema 立刻能在回放里看出来。
+
+## 9. 路线图上的设计位
+
+- **M2 会话与策略**：Session（跨轮会话，让「副驾也一样」能继承上一轮的 24°C）+ `Decision(allow | need_confirm | reject)`；确认后**重跑 policy** 再执行（车况可能变了）。
 - **M4 持久化**：`tasks / runs / events / tool_calls / checkpoints`；`tool_calls.idempotency_key` 唯一索引兼作结果日志，执行顺序 `intent → execute → result → checkpoint`。
 - **M5 评测**：YAML 场景（初始车况、多轮输入、期望终态、禁止工具、必须包含文本）+ 失败分类（`WRONG_TOOL`/`WRONG_ARGS`/`UNDER_BLOCK`/`RECOVERY_DUP`/...）。
