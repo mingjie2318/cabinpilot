@@ -27,6 +27,12 @@ class RuntimeConfig(BaseModel):
     tool_timeout_s: float = 5.0
     confirm_risk: str = "L2"
     prompt_version: str = "p0"
+    # --- 上下文 ---
+    context_window_tokens: int = 8192
+    context_compress_at: float = 0.7
+    recent_messages: int = 8
+    tool_result_max_chars: int = 2000
+    artifacts_dir: Path = Path("artifacts")
 
 
 class GatewayConfig(BaseModel):
@@ -59,6 +65,7 @@ class Config(BaseModel):
         cfg = cls.model_validate(raw)
         cfg.trace.dir = _resolve(cfg.trace.dir)
         cfg.mock.script = _resolve(cfg.mock.script)
+        cfg.runtime.artifacts_dir = _resolve(cfg.runtime.artifacts_dir)
         return cfg
 
 

@@ -14,6 +14,12 @@ runtime:
   tool_timeout_s: 5
   confirm_risk: L2        # >= 该等级需要用户二次确认
   prompt_version: p0
+  # 上下文：窗口预算 * compress_at = 实际打包上限（给输出留空间）
+  context_window_tokens: 8192
+  context_compress_at: 0.7
+  recent_messages: 8      # 逐字保留的最近消息数
+  tool_result_max_chars: 2000   # 超过则外置为 artifact
+  artifacts_dir: artifacts
 
 gateway:
   backend: mock           # mock | unix（M3 接 C++ 网关）
