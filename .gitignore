@@ -9,3 +9,5 @@ reports/
 gateway/build/
 gateway/third_party/*.hpp
 models/
+
+artifacts/
