@@ -1,19 +1,24 @@
-"""Agent Loop（M0 版：单任务、无持久化、无策略门控）。
+"""Agent Loop。
 
-M0 的实现故意很小，但结构就是最终结构：预算 → 模型 → 工具 → 再模型。
-M2 在此加 policy/confirm，M4 加 checkpoint/journal，M5 加评测挂钩。
+结构就是最终结构：预算 → 上下文打包 → 模型 → 校验 → 执行 → 再模型。
+M2 在此接 policy/confirm，M4 接 checkpoint/journal，M5 接评测。
 """
 
 from __future__ import annotations
 
 import asyncio
+import hashlib
+import json
 import uuid
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any
 
 from cabinpilot.gateway.base import Gateway, GatewayError
 from cabinpilot.llm.base import LLMClient, Message, ModelResponse, Role
+from cabinpilot.runtime.artifacts import ArtifactStore
 from cabinpilot.runtime.budget import Budget, BudgetExceeded, BudgetTracker
+from cabinpilot.runtime.context import ContextBuilder, ContextPack, TaskState
 from cabinpilot.runtime.events import EventStream, EventType, NullSink
 from cabinpilot.runtime.prompts import PROMPT_VERSION, SYSTEM_PROMPT
 from cabinpilot.runtime.state import RunState, StateMachine
@@ -40,12 +45,19 @@ class AgentRuntime:
         budget: Budget | None = None,
         *,
         system_prompt: str = SYSTEM_PROMPT,
+        context: ContextBuilder | None = None,
+        artifacts_dir: Path | None = None,
+        tool_result_max_chars: int = 2000,
     ) -> None:
         self.llm = llm
         self.tools = tools
         self.gateway = gateway
         self.budget = budget or Budget()
         self.system_prompt = system_prompt
+        self.context = context or ContextBuilder()
+        self.artifacts_dir = artifacts_dir
+        self.tool_result_max_chars = tool_result_max_chars
+        self.schema_version = _schema_version(tools)
 
     async def run(
         self,
@@ -60,7 +72,12 @@ class AgentRuntime:
         tracker = BudgetTracker(self.budget)
         result = RunResult(run_id=run_id, state=RunState.IDLE)
 
-        events.emit(EventType.RUN_STARTED, utterance=utterance, prompt_version=PROMPT_VERSION)
+        events.emit(
+            EventType.RUN_STARTED,
+            utterance=utterance,
+            prompt_version=PROMPT_VERSION,
+            tool_schema_version=self.schema_version,
+        )
 
         def goto(state: RunState) -> None:
             transition = sm.apply(state)
@@ -69,10 +86,9 @@ class AgentRuntime:
                 **{"from": str(transition.from_state), "to": str(transition.to_state)},
             )
 
-        messages: list[Message] = [
-            Message(role=Role.SYSTEM, content=self.system_prompt),
-            Message(role=Role.USER, content=utterance),
-        ]
+        messages: list[Message] = [Message(role=Role.USER, content=utterance)]
+        task_state = TaskState(goal=utterance)
+        artifacts = ArtifactStore(self.artifacts_dir, run_id) if self.artifacts_dir else None
         seen: set[str] = set()
 
         try:
@@ -81,16 +97,26 @@ class AgentRuntime:
 
             while True:
                 tracker.start_step()
-                response = await self._ask(messages)
+                pack = self.context.build(
+                    system_prompt=self.system_prompt,
+                    history=messages,
+                    task_state=task_state,
+                )
+                events.emit(EventType.CONTEXT_BUILT, **pack.trace_payload())
+
+                response = await self._ask(pack)
+                # prompt 侧以实际打包的上下文为准（模型自报和本地估算取大者，宁可保守）
                 tracker.record_usage(
-                    response.usage.prompt_tokens, response.usage.completion_tokens
+                    max(response.usage.prompt_tokens, pack.tokens),
+                    response.usage.completion_tokens,
                 )
                 events.emit(
                     EventType.MODEL_RESPONDED,
                     model=response.model,
                     latency_ms=round(response.usage.latency_ms, 1),
-                    prompt_tokens=response.usage.prompt_tokens,
+                    prompt_tokens=max(response.usage.prompt_tokens, pack.tokens),
                     completion_tokens=response.usage.completion_tokens,
+                    context_tokens=pack.tokens,
                     tool_calls=[c.name for c in response.tool_calls],
                     text=response.text,
                 )
@@ -134,7 +160,9 @@ class AgentRuntime:
                         args = self.tools.validate(call.name, call.args)
                     except ToolError as exc:
                         code = "UNKNOWN_TOOL" if isinstance(exc, ToolNotFound) else "INVALID_ARGS"
-                        self._reject(events, messages, result, call, str(exc), code)
+                        self._reject(
+                            events, messages, result, task_state, call, str(exc), code
+                        )
                         continue
 
                     # 振荡守卫：同一次 Run 里完全相同的调用只执行一次。
@@ -145,6 +173,7 @@ class AgentRuntime:
                             events,
                             messages,
                             result,
+                            task_state,
                             call,
                             "该工具调用已执行过，拒绝重复执行",
                             "DUPLICATE_CALL",
@@ -158,13 +187,13 @@ class AgentRuntime:
                     for call, spec, args in validated:
                         outcome = await self._execute(call, spec, args, events)
                         result.tool_results.append(outcome)
-                        messages.append(
-                            Message(
-                                role=Role.TOOL,
-                                content=_json(outcome),
-                                tool_call_id=call.id,
+                        if outcome["ok"]:
+                            task_state.record_action(_action_summary(call))
+                        else:
+                            task_state.record_failure(
+                                f"{call.name}: {outcome.get('reason') or outcome.get('code')}"
                             )
-                        )
+                        messages.append(self._tool_message(call, outcome, artifacts, events))
 
                 goto(RunState.THINKING)
 
@@ -188,14 +217,44 @@ class AgentRuntime:
             return result
 
     # ---- 内部 ------------------------------------------------------
-    async def _ask(self, messages: list[Message]) -> ModelResponse:
-        return await self.llm.chat(messages, self.tools.schemas())
+    async def _ask(self, pack: ContextPack) -> ModelResponse:
+        return await self.llm.chat(pack.messages, self.tools.schemas())
+
+    def _tool_message(
+        self,
+        call,
+        outcome: dict[str, Any],
+        artifacts: ArtifactStore | None,
+        events: EventStream,
+    ) -> Message:
+        """大结果外置：上下文只留结论 + artifact 引用，原始 JSON 落盘可追。"""
+        content = _json(outcome)
+        if artifacts is not None and len(content) > self.tool_result_max_chars:
+            artifact = artifacts.put("tool_result", outcome)
+            events.emit(
+                EventType.ARTIFACT_WRITTEN,
+                artifact_id=artifact.artifact_id,
+                kind=artifact.kind,
+                size=artifact.size,
+                path=str(artifact.path),
+            )
+            content = _json(
+                {
+                    **artifact.ref(),
+                    "tool": call.name,
+                    "ok": outcome.get("ok", True),
+                    "note": "结果较大，已外置；摘要见前文，需要细节请重新调用工具。",
+                    "preview": _json(outcome)[:200],
+                }
+            )
+        return Message(role=Role.TOOL, content=content, tool_call_id=call.id)
 
     @staticmethod
     def _reject(
         events: EventStream,
         messages: list[Message],
         result: RunResult,
+        task_state: TaskState,
         call,
         reason: str,
         code: str,
@@ -214,6 +273,7 @@ class AgentRuntime:
         result.tool_results.append(
             {"tool": call.name, "ok": False, "code": code, "reason": reason}
         )
+        task_state.record_failure(f"{call.name}: {code}")
 
     async def _execute(self, call, spec, args, events: EventStream) -> dict[str, Any]:
         try:
@@ -245,14 +305,21 @@ class AgentRuntime:
 
 
 def _signature(call) -> str:
-    import json
-
     return f"{call.name}:{json.dumps(call.args, sort_keys=True, ensure_ascii=False)}"
 
 
-def _json(payload: dict[str, Any]) -> str:
-    import json
+def _schema_version(tools: ToolRegistry) -> str:
+    """工具 Schema 版本：改了 schema 就该能在 trace 里看出来。"""
+    raw = json.dumps(tools.schemas(), sort_keys=True, ensure_ascii=False)
+    return "ts-" + hashlib.sha256(raw.encode("utf-8")).hexdigest()[:8]
 
+
+def _action_summary(call) -> str:
+    args = json.dumps(call.args, ensure_ascii=False, sort_keys=True)
+    return f"{call.name} {args}"
+
+
+def _json(payload: dict[str, Any]) -> str:
     return json.dumps(payload, ensure_ascii=False, default=str)
 
 

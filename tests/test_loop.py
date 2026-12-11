@@ -197,3 +197,91 @@ def _user(text: str):
     from cabinpilot.llm.base import Message, Role
 
     return Message(role=Role.USER, content=text)
+
+
+# ---------------------------------------------------------------- M1: 上下文 / artifact
+async def test_big_tool_result_is_externalized_to_artifact(tmp_path):
+    class BigArgs(BaseModel):
+        pass
+
+    async def big(args, gateway):
+        return {"blob": "x" * 5000}
+
+    tools = ToolRegistry(
+        [
+            ToolSpec(
+                name="big_tool",
+                description="返回大结果",
+                args_model=BigArgs,
+                handler=big,
+            )
+        ]
+    )
+    llm = ScriptedLLM(
+        [
+            ModelResponse(tool_calls=[ToolCall(id="c1", name="big_tool", args={})]),
+            ModelResponse(text="已处理。"),
+        ]
+    )
+    runtime = AgentRuntime(
+        llm=llm,
+        tools=tools,
+        gateway=MockGateway(),
+        artifacts_dir=tmp_path,
+        tool_result_max_chars=500,
+    )
+    sink = MemorySink()
+    result = await runtime.run("查大东西", stream=EventStream("r-1", [sink]), run_id="r-1")
+
+    assert result.state is RunState.COMPLETED
+    written = sink.find(EventType.ARTIFACT_WRITTEN)
+    assert len(written) == 1
+    artifact_id = written[0].payload["artifact_id"]
+    assert list((tmp_path / "r-1").glob("*.json"))
+
+    # 模型第二轮看到的上下文里只有 artifact 引用，没有 5000 字原始结果
+    second_call = "\n".join(m.content or "" for m in llm.calls[-1])
+    assert artifact_id in second_call
+    assert "x" * 5000 not in second_call
+
+
+async def test_model_sees_structured_task_state(tmp_path):
+    """工具执行后，结构化状态（已执行）会出现在下一轮上下文里。"""
+    llm = ScriptedLLM(
+        [
+            ModelResponse(
+                tool_calls=[
+                    ToolCall(
+                        id="c1",
+                        name="set_ac_temperature",
+                        args={"zone": "driver", "celsius": 24},
+                    )
+                ]
+            ),
+            ModelResponse(text="主驾已调到 24°C。"),
+        ]
+    )
+    runtime = AgentRuntime(llm=llm, tools=build_registry(), gateway=MockGateway())
+    await runtime.run("调到24度", stream=EventStream("r-1", [MemorySink()]), run_id="r-1")
+
+    pack = llm.calls[-1]
+    assert pack[1].content.startswith("【任务状态】")
+    assert "已执行：set_ac_temperature" in pack[1].content
+
+
+async def test_trace_has_context_and_schema_version():
+    llm = ScriptedLLM([ModelResponse(text="好的。")])
+    runtime = AgentRuntime(llm=llm, tools=build_registry(), gateway=MockGateway())
+    sink = MemorySink()
+    await runtime.run("你好", stream=EventStream("r-1", [sink]), run_id="r-1")
+
+    started = sink.find(EventType.RUN_STARTED)[0]
+    assert started.payload["tool_schema_version"].startswith("ts-")
+    assert started.payload["prompt_version"] == "p0"
+
+    context_events = sink.find(EventType.CONTEXT_BUILT)
+    assert len(context_events) == 1
+    payload = context_events[0].payload
+    assert payload["context_tokens"] > 0
+    assert payload["layers"]["system"] > 0
+    assert payload["over_budget"] is False

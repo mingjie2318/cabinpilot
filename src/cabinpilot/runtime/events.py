@@ -20,10 +20,12 @@ from pydantic import BaseModel, Field
 class EventType(StrEnum):
     RUN_STARTED = "run_started"
     STATE_CHANGED = "state_changed"
+    CONTEXT_BUILT = "context_built"
     MODEL_RESPONDED = "model_responded"
     TOOL_CALL_PLANNED = "tool_call_planned"
     TOOL_REJECTED = "tool_rejected"
     TOOL_RESULT = "tool_result"
+    ARTIFACT_WRITTEN = "artifact_written"
     ANSWER = "answer"
     BUDGET_EXCEEDED = "budget_exceeded"
     RUN_COMPLETED = "run_completed"
@@ -83,10 +85,12 @@ class ConsoleSink:
     _ICON = {
         EventType.RUN_STARTED: "▶",
         EventType.STATE_CHANGED: "·",
+        EventType.CONTEXT_BUILT: "▤",
         EventType.MODEL_RESPONDED: "🧠",
         EventType.TOOL_CALL_PLANNED: "→",
         EventType.TOOL_REJECTED: "✗",
         EventType.TOOL_RESULT: "←",
+        EventType.ARTIFACT_WRITTEN: "📦",
         EventType.ANSWER: "💬",
         EventType.BUDGET_EXCEEDED: "⏱",
         EventType.RUN_COMPLETED: "✔",
