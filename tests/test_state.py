@@ -65,6 +65,29 @@ def test_cancel_from_any_running_state():
     assert sm.is_terminal
 
 
+def test_waiting_tool_can_suspend_for_confirmation():
+    """策略要求确认时：WAITING_TOOL 直接进 WAITING_CONFIRMATION，不能先执行。"""
+    sm = StateMachine()
+    sm.apply(RunState.LISTENING)
+    sm.apply(RunState.THINKING)
+    sm.apply(RunState.WAITING_TOOL)
+    sm.apply(RunState.WAITING_CONFIRMATION)
+    assert not sm.is_terminal
+    assert sm.can(RunState.EXECUTING)
+
+
+def test_executing_self_loop_for_batch():
+    """一次模型回复里多个 tool call：同一批执行中不反复穿越状态机。"""
+    sm = StateMachine()
+    sm.apply(RunState.LISTENING)
+    sm.apply(RunState.THINKING)
+    sm.apply(RunState.WAITING_TOOL)
+    sm.apply(RunState.EXECUTING)
+    sm.apply(RunState.EXECUTING)
+    sm.apply(RunState.THINKING)
+    assert sm.state is RunState.THINKING
+
+
 def test_rejected_tools_can_go_back_to_thinking():
     """模型提了 tool call 但全被参数校验拒绝时，不应进入 EXECUTING。"""
     sm = StateMachine()

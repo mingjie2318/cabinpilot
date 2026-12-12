@@ -46,9 +46,15 @@ _TRANSITIONS: dict[RunState, frozenset[RunState]] = {
         }
     ),
     # 模型提了 tool call，但全部被参数校验拒绝时，直接回到 THINKING（无需执行）。
-    RunState.WAITING_TOOL: frozenset({RunState.EXECUTING, RunState.THINKING}),
+    # 策略要求确认时，从 WAITING_TOOL 直接进入 WAITING_CONFIRMATION。
+    RunState.WAITING_TOOL: frozenset(
+        {RunState.EXECUTING, RunState.THINKING, RunState.WAITING_CONFIRMATION}
+    ),
     # 执行完回到 THINKING 再问模型；批量调用中途需要确认则停在等待态。
-    RunState.EXECUTING: frozenset({RunState.THINKING, RunState.WAITING_CONFIRMATION}),
+    # EXECUTING 自环：一次模型回复可能有多个 tool call，仍在同一批执行中。
+    RunState.EXECUTING: frozenset(
+        {RunState.EXECUTING, RunState.THINKING, RunState.WAITING_CONFIRMATION}
+    ),
     RunState.WAITING_CONFIRMATION: frozenset(
         {RunState.EXECUTING, RunState.THINKING, RunState.RESPONDING}
     ),
