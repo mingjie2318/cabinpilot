@@ -87,12 +87,50 @@ ToolSpec(
 
 风险分级：
 
-| 等级 | 含义 | 处理 |
-| --- | --- | --- |
-| L0 | 只读（车况、POI 检索） | 直接执行 |
-| L1 | 舒适性（温度、风量、媒体） | 直接执行，写审计 |
-| L2 | 安全相关（车窗、门锁） | 车况门控 + 二次确认 |
-| L3 | 语音不执行（如行驶中开门） | 直接拒绝 + 解释原因 |
+| 等级 | 含义 | 处理 | 工具 |
+| --- | --- | --- | --- |
+| L0 | 只读 | 直接执行 | `get_vehicle_state`、`search_charging_station`、`answer_from_manual` |
+| L1 | 舒适性 | 直接执行，写审计 | `set_ac_temperature`、`set_fan_speed`、`set_seat_heating`、`navigate_to`、`play_media` |
+| L2 | 安全相关 | 车况门控 + 二次确认 | `open_close_window`、`lock_unlock_door` |
+| L3 | 语音不执行 | 直接拒绝 + 解释原因 | （保留级别，如行驶中开门/解锁儿童锁） |
+
+## 4.1 策略与确认流（M2 已实现）
+
+`tools/policy.py` 是**纯函数**：`check(spec, args, vehicle_state) -> Decision(allow | need_confirm | reject, reason, rule)`。
+
+判定顺序（强规则优先）：
+
+| 顺序 | 规则 | 结果 | `rule` |
+| --- | --- | --- | --- |
+| 1 | L3 工具 | REJECT | `risk_l3` |
+| 2 | 门锁 + 非 P 挡/有速度 | REJECT（不给确认机会） | `door_lock_requires_park` |
+| 3 | 座椅加热 + 无人乘坐 | REJECT | `seat_unoccupied` |
+| 4 | 行驶中（>20 km/h）开窗 | NEED_CONFIRM（说明风噪/风险） | `window_while_driving` |
+| 5 | 风险 ≥ `confirm_risk`（默认 L2） | NEED_CONFIRM | `risk_threshold` |
+| 6 | 其余 | ALLOW | `allowed` |
+
+`rule` 会写进 `tool_rejected` / `confirm_requested` 事件，评测时能直接按规则归因。
+
+**确认流（跨轮）**
+
+```
+模型提调用 → 参数校验 → Policy
+                            ├─ reject      → 拒绝 + 原因回灌模型 + 记审计
+                            ├─ allow       → 执行
+                            └─ need_confirm → 挂起，Run 结束在 WAITING_CONFIRMATION
+用户下一轮：
+  ├─ confirm → 重跑 Policy（车况可能变了）→ 仍是 REJECT 就拒绝；否则执行 → 回到模型组织回复
+  ├─ cancel  → 丢弃，不执行，回「已取消」
+  └─ 改口（说了别的事）→ 丢弃待确认项，按新输入处理（安全默认）
+```
+
+三个细节：
+
+1. **确认后重跑 Policy**：确认前 P 挡、确认时 30 km/h 的情况必须拦住（`test_confirmation_reevaluates_policy_on_current_state`）。
+2. **已确认的同一调用不重复问**：`already_confirmed=True` 只让硬性 REJECT 生效，避免「确认 → 又问一遍」的死循环。
+3. **确认词表保守**：cancel 用子串匹配（误取消比误执行安全）；confirm 的弱肯定词（行/好/嗯/对）必须整句匹配，否则「这个功能挺行的」会被当成危险操作授权。
+
+**Session（跨轮）**：`runtime/session.py` 持有 `TaskState` + 历史 + `pending` + `slots`。「我有点冷」→「24 度」→「副驾也一样」是同一 Session 的三轮 Run；槽位继承靠上下文（真实模型理解，mock 用 `inherit_tool` 规则模拟），Runtime 负责**不丢事实**并保证待确认项跨轮存活。M4 后 Session 落 SQLite，接口不变。
 
 ## 5. 预算与熔断
 
@@ -156,6 +194,6 @@ ToolSpec(
 
 ## 9. 路线图上的设计位
 
-- **M2 会话与策略**：Session（跨轮会话，让「副驾也一样」能继承上一轮的 24°C）+ `Decision(allow | need_confirm | reject)`；确认后**重跑 policy** 再执行（车况可能变了）。
-- **M4 持久化**：`tasks / runs / events / tool_calls / checkpoints`；`tool_calls.idempotency_key` 唯一索引兼作结果日志，执行顺序 `intent → execute → result → checkpoint`。
-- **M5 评测**：YAML 场景（初始车况、多轮输入、期望终态、禁止工具、必须包含文本）+ 失败分类（`WRONG_TOOL`/`WRONG_ARGS`/`UNDER_BLOCK`/`RECOVERY_DUP`/...）。
+- **M3 真实边界**：C++17 网关（Unix Socket、JSONL、故障注入），Python 侧只换 transport，`Policy`/工具定义不变。
+- **M4 持久化**：`tasks / runs / events / tool_calls / checkpoints + sessions`；确认态要落库（目前 `Session.pending` 在内存，杀进程会丢）；`tool_calls.idempotency_key` 唯一索引兼作结果日志，执行顺序 `intent → execute → result → checkpoint`。
+- **M5 评测**：YAML 场景（初始车况、多轮输入、期望终态、禁止工具、必须包含文本）+ 失败分类（`WRONG_TOOL`/`WRONG_ARGS`/`UNDER_BLOCK`/`RECOVERY_DUP`/...）；`rule` 字段直接支持「策略误拦/漏拦」统计。

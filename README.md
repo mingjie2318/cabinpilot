@@ -4,7 +4,7 @@
 
 这不是「接个大模型 API 的聊天机器人」，重点在 Runtime：**状态机、工具 Schema 与安全门控、幂等与断点恢复、端云路由、评测闭环**。
 
-当前进度：**M1（Runtime + 上下文分层/压缩 + artifact 外置）**。路线图见 [ARCHITECTURE.md](ARCHITECTURE.md)。
+当前进度：**M2（会话 + 10 工具 + L0–L3 策略门控 + 二次确认）**。路线图见 [ARCHITECTURE.md](ARCHITECTURE.md)。
 
 ---
 
@@ -18,12 +18,25 @@
 | 「我觉得效果不错」 | 场景化评测集：期望终态 + 禁止动作 + 失败分类（M5 起） |
 | 只能在有网有 key 时演示 | `provider=mock` 时全链路离线确定性可跑，单测/演示/评测都用它 |
 
+## 安全门控：模型不在关键路径上
+
+```
+LLM ──提议 ToolCall──▶ Schema 校验 ──▶ Policy（代码）──▶ Executor ──▶ 网关二次校验
+                        │                 │                            │
+                     INVALID_ARGS     POLICY_DENIED / 需确认          SAFETY_VIOLATION
+```
+
+- **L0 只读 / L1 舒适 / L2 需确认 / L3 语音不执行**：`risk` 是运行时输入，不是注释。
+- 行驶中开门锁 → **直接拒绝**；行驶中开窗 → **确认 + 说明风噪风险**；夹限值网关再拦一次。
+- 确认后**重跑策略**（车况可能变了），但用户刚确认的同一调用不重复问。
+- 每次拒绝/确认都有 `rule` 字段（`window_while_driving` 等），评测能按规则归因。
+
 ## 快速开始
 
 ```bash
 make setup                 # uv 创建 .venv（Python 3.11）并安装依赖
-make test                  # 43 个单测
-make demo                  # 脚本化 mock 演示，无需网络 / API key
+make test                  # 80 个单测
+make demo                  # 10 轮演示（同一会话）：多轮继承 + 确认 + 行驶门控，无需网络/API key
 
 make run Q="把空调调到24度"  # 单轮
 ```
@@ -55,13 +68,14 @@ CLI / (M6) Web HMI ── SSE
 │  context.py   分层组装 + 压缩（结构化状态兜底）          │
 │  tokens.py    token 计量（M8 换真 tokenizer）           │
 │  artifacts.py 大结果外置（内容 hash 命名）              │
-│  loop.py      上下文 → 模型 → 校验 → 执行 → 再模型      │
+│  session.py   跨轮会话：TaskState + 待确认项 + 槽位      │
+│  loop.py      上下文 → 模型 → 校验 → 策略 → 执行 → 再模型│
 │  events.py    EventStream → trace.jsonl / SSE / 测试     │
-│  (M2) policy.py 风险分级 + 车况门控 + 二次确认          │
 │  (M4) checkpoint.py 幂等 + 断点恢复                    │
 ├───────────────────────────────────────────────────────┤
 │ tools/registry.py  JSON Schema 校验（pydantic，extra=forbid）│
-│ tools/vehicle.py   工具实现（薄翻译层）                 │
+│ tools/policy.py    纯函数门控：L0–L3 + 车况 + 二次确认   │
+│ tools/vehicle.py   10 个工具（薄翻译层）                 │
 ├───────────────────────────────────────────────────────┤
 │ llm/  mock（现在） → openai-compatible / llama.cpp（M8）│
 │ gateway/ mock（现在） → C++17 Unix Socket 网关（M3）    │
@@ -91,12 +105,12 @@ src/cabinpilot/
   config.py         配置单一来源（config/default.yaml）
   app.py            依赖装配（显式工厂，无 DI 框架）
   cli.py            命令行入口
-  runtime/          state / budget / events / loop / prompts / context / tokens / artifacts
-  tools/            schemas / registry / vehicle
+  runtime/          state / budget / events / loop / prompts / context / tokens / artifacts / session
+  tools/            schemas / registry / policy / vehicle（10 个工具）
   llm/              base（协议）/ mock
   gateway/          base（协议）/ mock（进程内车控模拟）
 config/             默认配置 + mock 演示脚本
-tests/              43 个单测：状态机、预算、Schema、网关、上下文压缩、artifact、端到端 loop
+tests/              80 个单测：状态机、预算、Schema、策略、会话/确认、网关、上下文、artifact、端到端 loop
 ```
 
 ## 路线图
@@ -105,7 +119,7 @@ tests/              43 个单测：状态机、预算、Schema、网关、上下
 | --- | --- | --- |
 | M0 | 骨架 + 契约 + 状态机 + mock 全链路 | ✅ |
 | M1 | 上下文分层/压缩 + artifact 外置 + trace 增强 | ✅ |
-| M2 | 10 个工具 + L0–L3 策略门控 + 二次确认 + 多轮槽填充 | 待做 |
+| M2 | Session 跨轮 + 10 个工具 + L0–L3 策略门控 + 二次确认 | ✅ |
 | M3 | C++17 车控网关（Unix Socket、故障注入）+ Python 适配 | 待做 |
 | M4 | SQLite + 幂等键 + `kill -9` 断点恢复 | 待做 |
 | M5 | 20 条场景评测 + 失败分类 → `make eval` | 待做 |
@@ -116,10 +130,10 @@ tests/              43 个单测：状态机、预算、Schema、网关、上下
 
 ## 已知限制（写清楚比藏起来好）
 
-- 只有 3 个工具，且全是舒适性车控；风险分级已建模但策略层（M2）还没实现。
-- **每个 Run 是单轮**：跨轮会话（「副驾也一样」「算了」）与待确认态恢复在 M2。
-- 上下文里的 memory / RAG 层接口留好了，但还没有内容源（M8/M9）。
+- **Session 只在内存**：「已确认/待确认」与历史杀进程就丢；跨重启恢复是 M4。
+- **确认/取消是词表分类**（`classify_confirmation`），不是意图模型；保守策略是「拿不准就不算确认」。M8 可换小模型分类。
+- **多轮槽填充靠模型理解上下文**（「副驾也一样」）；mock 用 `inherit_tool` 规则模拟，**不代表真实模型能力**。
+- 上下文 memory / RAG 层接口留好了，但还没有内容源（M8/M9）；`answer_from_manual` 目前返回占位答案。
 - token 计量是估算（中文字数 ≈ token），不是真 tokenizer；够做预算，不够做成本结算。
-- `mock` 模型是关键词规则，用于确定性测试和离线演示，**不代表真实模型能力**。
 - 目前无持久化：Run 失败即丢，恢复能力在 M4。
 - 没有延迟/成功率数字——等 M5 有评测集再填，不先编。
