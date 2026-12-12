@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import pytest
 
-from cabinpilot.gateway.base import GatewayError, GatewayErrorCode, Gear
+from cabinpilot.gateway.base import GatewayError, GatewayErrorCode, Gear, VehicleState
 from cabinpilot.gateway.mock import MockGateway
 from cabinpilot.tools.registry import ToolArgError, ToolError, ToolNotFound
 from cabinpilot.tools.schemas import RiskLevel
@@ -80,10 +80,91 @@ async def test_gateway_rejects_unknown_command():
 
 
 async def test_gateway_audit_records_gear_and_speed():
-    gateway = MockGateway()
-    gateway._state.gear = Gear.D
-    gateway._state.speed_kmh = 80
+    gateway = MockGateway(VehicleState(gear=Gear.D, speed_kmh=80))
     await gateway.execute("set_ac", {"zone": "driver", "celsius": 23})
     assert gateway.audit[-1]["gear"] == "D"
     assert gateway.audit[-1]["speed_kmh"] == 80
     assert gateway.audit[-1]["ok"] is True
+
+
+# ------------------------------------------------ M2: 10 个工具 + 网关第二道防线
+def test_ten_tools_with_complete_metadata():
+    specs = build_registry().specs()
+    assert len(specs) == 10
+    assert {s.name for s in specs} == {
+        "get_vehicle_state",
+        "set_ac_temperature",
+        "set_fan_speed",
+        "set_seat_heating",
+        "open_close_window",
+        "lock_unlock_door",
+        "navigate_to",
+        "search_charging_station",
+        "play_media",
+        "answer_from_manual",
+    }
+    for spec in specs:
+        assert spec.description, f"{spec.name} 缺描述"
+        schema = spec.openai_schema()["function"]
+        assert schema["parameters"]["type"] == "object"
+        assert set(schema["parameters"].get("properties", {})) == set(
+            spec.args_model.model_fields
+        )
+        assert spec.risk in ("L0", "L1", "L2", "L3")
+
+
+def test_read_only_tools_have_no_side_effects():
+    registry = build_registry()
+    for name in ("get_vehicle_state", "search_charging_station", "answer_from_manual"):
+        assert registry.get(name).side_effect is False
+    for name in ("open_close_window", "lock_unlock_door", "set_ac_temperature"):
+        assert registry.get(name).side_effect is True
+
+
+async def test_gateway_caps_window_open_while_driving():
+    """即使上层校验被绕过，网关也不会按 100% 开窗。"""
+    gateway = MockGateway(VehicleState(speed_kmh=80.0, gear=Gear.D))
+    with pytest.raises(GatewayError) as exc:
+        await gateway.execute(
+            "set_window", {"window": "driver", "action": "open", "percent": 100}
+        )
+    assert exc.value.code is GatewayErrorCode.SAFETY_VIOLATION
+    assert (await gateway.snapshot()).windows_open_pct["driver"] == 0
+
+
+async def test_gateway_seat_heating_requires_occupant():
+    gateway = MockGateway()
+    with pytest.raises(GatewayError) as exc:
+        await gateway.execute("set_seat_heating", {"seat": "passenger", "level": 2})
+    assert exc.value.code is GatewayErrorCode.SAFETY_VIOLATION
+    assert (await gateway.snapshot()).seat_heating["passenger"] == 0
+
+
+async def test_gateway_door_lock_requires_park():
+    gateway = MockGateway(VehicleState(speed_kmh=30.0, gear=Gear.D))
+    with pytest.raises(GatewayError) as exc:
+        await gateway.execute("set_door_lock", {"action": "unlock"})
+    assert exc.value.code is GatewayErrorCode.SAFETY_VIOLATION
+    assert (await gateway.snapshot()).doors_locked is True
+
+
+async def test_gateway_navigate_and_charging_search():
+    gateway = MockGateway()
+    nav = await gateway.execute("navigate", {"destination": "虹桥机场"})
+    assert nav["destination"] == "虹桥机场"
+    assert (await gateway.snapshot()).nav_destination == "虹桥机场"
+
+    charging = await gateway.execute(
+        "search_charging", {"along_route": True, "min_power_kw": 200}
+    )
+    assert charging["count"] == 1
+    assert charging["stations"][0]["power_kw"] >= 200
+
+
+async def test_gateway_play_media_and_manual():
+    gateway = MockGateway()
+    await gateway.execute("play_media", {"query": "周杰伦"})
+    assert (await gateway.snapshot()).now_playing == "周杰伦"
+
+    manual = await gateway.execute("manual_search", {"question": "黄色故障灯"})
+    assert manual["citations"][0]["section"] == "3.2"

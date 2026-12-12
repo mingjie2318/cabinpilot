@@ -35,6 +35,28 @@ class Zone(StrEnum):
     REAR = "rear"
 
 
+class Window(StrEnum):
+    DRIVER = "driver"
+    PASSENGER = "passenger"
+    REAR_LEFT = "rear_left"
+    REAR_RIGHT = "rear_right"
+
+
+class WindowAction(StrEnum):
+    OPEN = "open"
+    CLOSE = "close"
+
+
+class LockAction(StrEnum):
+    LOCK = "lock"
+    UNLOCK = "unlock"
+
+
+class Seat(StrEnum):
+    DRIVER = "driver"
+    PASSENGER = "passenger"
+
+
 class _StrictArgs(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -54,3 +76,36 @@ class SetAcTemperatureArgs(_StrictArgs):
 class SetFanSpeedArgs(_StrictArgs):
     zone: Zone = Field(description="空调分区")
     level: int = Field(ge=0, le=5, description="风量 0=关，5=最大")
+
+
+class SetSeatHeatingArgs(_StrictArgs):
+    seat: Seat = Field(description="座椅位置")
+    level: int = Field(ge=0, le=3, description="加热档位 0=关，3=最热")
+
+
+class OpenCloseWindowArgs(_StrictArgs):
+    window: Window = Field(description="车窗位置")
+    action: WindowAction = Field(description="open 或 close")
+    percent: int = Field(default=100, ge=0, le=100, description="开启百分比，close 时忽略")
+
+
+class LockUnlockDoorArgs(_StrictArgs):
+    action: LockAction = Field(description="lock 或 unlock")
+
+
+class NavigateToArgs(_StrictArgs):
+    destination: str = Field(min_length=1, max_length=64, description="目的地名称或地址")
+
+
+class SearchChargingStationArgs(_StrictArgs):
+    along_route: bool = Field(default=True, description="是否只搜沿途")
+    min_power_kw: int = Field(default=120, ge=30, le=480, description="最低快充功率")
+    limit: int = Field(default=3, ge=1, le=5, description="返回条数")
+
+
+class PlayMediaArgs(_StrictArgs):
+    query: str = Field(min_length=1, max_length=64, description="要播放的内容/歌手/歌单")
+
+
+class AnswerFromManualArgs(_StrictArgs):
+    question: str = Field(min_length=2, max_length=200, description="车主手册相关问题")

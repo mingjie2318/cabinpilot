@@ -59,7 +59,11 @@ class VehicleState:
     seat_heating: dict[str, int] = field(
         default_factory=lambda: {z: 0 for z in ("driver", "passenger")}
     )
+    seat_occupied: dict[str, bool] = field(
+        default_factory=lambda: {"driver": True, "passenger": False}
+    )
     nav_destination: str | None = None
+    now_playing: str | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -70,7 +74,9 @@ class VehicleState:
             "windows_open_pct": dict(self.windows_open_pct),
             "doors_locked": self.doors_locked,
             "seat_heating": dict(self.seat_heating),
+            "seat_occupied": dict(self.seat_occupied),
             "nav_destination": self.nav_destination,
+            "now_playing": self.now_playing,
         }
 
 
