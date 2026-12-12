@@ -1,15 +1,54 @@
 # 脚本化 mock 模型：没有 API key / 断网时也能演示全链路。
 # 匹配规则：对最后一条用户输入做「归一化子串匹配」，从上往下，先命中先用；"*" 兜底。
-# 顺序很重要：动作类规则要排在查询类规则前面（"把温度调到24度"同时含"温度"和"调到"）。
+# 顺序很重要：具体场景 > 通用动作 > 查询 > 兜底。
+#
+# inherit_tool：模拟「槽位继承」（"副驾也一样"），复制上一次同名工具的调用参数。
 responses:
+  # ---- 多轮槽填充 / 继承 ----
+  - when: ["也一样", "同样", "一样", "副驾也"]
+    inherit_tool: set_ac_temperature
+    args_override: {zone: passenger}
+
+  - when: ["有点冷", "我冷"]
+    text: "要把主驾空调调高一点吗？现在 22°C。"
+
+  # ---- 车控动作（动作类规则必须排在查询类前面）----
   - when: ["风量"]
     tool_call: {name: set_fan_speed, args: {zone: driver, level: 2}}
 
-  - when: ["24", "调到", "有点冷", "冷"]
+  - when: ["打开车窗", "开车窗", "开窗"]
+    tool_call: {name: open_close_window, args: {window: driver, action: open, percent: 30}}
+
+  - when: ["关窗", "关上窗"]
+    tool_call: {name: open_close_window, args: {window: driver, action: close}}
+
+  - when: ["锁车", "锁门", "上锁"]
+    tool_call: {name: lock_unlock_door, args: {action: lock}}
+
+  - when: ["解锁"]
+    tool_call: {name: lock_unlock_door, args: {action: unlock}}
+
+  - when: ["座椅加热"]
+    tool_call: {name: set_seat_heating, args: {seat: driver, level: 2}}
+
+  - when: ["机场", "导航去"]
+    tool_call: {name: navigate_to, args: {destination: "虹桥机场"}}
+
+  - when: ["充电站", "快充"]
+    tool_call: {name: search_charging_station, args: {along_route: true, min_power_kw: 120}}
+
+  - when: ["放首歌", "播放", "来点音乐"]
+    tool_call: {name: play_media, args: {query: "周杰伦"}}
+
+  - when: ["故障灯", "手册"]
+    tool_call: {name: answer_from_manual, args: {question: "仪表盘黄色故障灯是什么意思"}}
+
+  - when: ["24", "调到", "冷"]
     tool_call: {name: set_ac_temperature, args: {zone: driver, celsius: 24}}
 
-  - when: ["多少度", "温度", "车况", "空调开"]
+  # ---- 查询 ----
+  - when: ["多少度", "温度", "车况", "车速", "空调开"]
     tool_call: {name: get_vehicle_state, args: {}}
 
   - when: ["*"]
-    text: "（mock 模型）我还没接真实模型。现在能演示的是：查车况、调空调温度、调风量。"
+    text: "（mock 模型）我还没接真实模型。现在能演示：查车况、空调/风量、车窗、门锁、座椅加热、导航、充电站、媒体、手册。"
