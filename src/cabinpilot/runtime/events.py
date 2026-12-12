@@ -25,6 +25,8 @@ class EventType(StrEnum):
     TOOL_CALL_PLANNED = "tool_call_planned"
     TOOL_REJECTED = "tool_rejected"
     TOOL_RESULT = "tool_result"
+    CONFIRM_REQUESTED = "confirm_requested"
+    CONFIRM_RESOLVED = "confirm_resolved"
     ARTIFACT_WRITTEN = "artifact_written"
     ANSWER = "answer"
     BUDGET_EXCEEDED = "budget_exceeded"
@@ -90,6 +92,8 @@ class ConsoleSink:
         EventType.TOOL_CALL_PLANNED: "→",
         EventType.TOOL_REJECTED: "✗",
         EventType.TOOL_RESULT: "←",
+        EventType.CONFIRM_REQUESTED: "❓",
+        EventType.CONFIRM_RESOLVED: "✅",
         EventType.ARTIFACT_WRITTEN: "📦",
         EventType.ANSWER: "💬",
         EventType.BUDGET_EXCEEDED: "⏱",

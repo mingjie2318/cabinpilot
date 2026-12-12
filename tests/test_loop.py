@@ -199,6 +199,187 @@ def _user(text: str):
     return Message(role=Role.USER, content=text)
 
 
+# ------------------------------------------------------- M2: 确认流 / 会话
+async def test_driving_window_needs_confirmation_then_executes():
+    """车速 80 开窗：先挂起，车况不变；用户确认后才执行。"""
+    from cabinpilot.gateway.base import Gear, VehicleState
+    from cabinpilot.runtime.session import Session
+
+    gateway = MockGateway(VehicleState(speed_kmh=80.0, gear=Gear.D))
+    llm = ScriptedLLM(
+        [
+            ModelResponse(
+                tool_calls=[
+                    ToolCall(
+                        id="c1",
+                        name="open_close_window",
+                        args={"window": "driver", "action": "open", "percent": 30},
+                    )
+                ]
+            ),
+            ModelResponse(text="主驾车窗已打开 30%。"),
+        ]
+    )
+    runtime = AgentRuntime(llm=llm, tools=build_registry(), gateway=gateway)
+    session = Session.new()
+
+    sink1 = MemorySink()
+    first = await runtime.run(
+        "打开车窗", session=session, stream=EventStream("r-1", [sink1]), run_id="r-1"
+    )
+    assert first.state is RunState.WAITING_CONFIRMATION
+    assert first.needs_confirmation
+    assert first.pending and first.pending["rule"] == "window_while_driving"
+    assert gateway.audit == [], "未确认前不能有任何执行"
+
+    sink2 = MemorySink()
+    second = await runtime.run(
+        "确认", session=session, stream=EventStream("r-2", [sink2]), run_id="r-2"
+    )
+    assert second.state is RunState.COMPLETED
+    assert (await gateway.snapshot()).windows_open_pct["driver"] == 30
+    assert EventType.CONFIRM_REQUESTED in sink1.types()
+    assert sink2.find(EventType.CONFIRM_RESOLVED)[0].payload["approved"] is True
+
+
+async def test_cancel_never_executes():
+    from cabinpilot.gateway.base import Gear, VehicleState
+    from cabinpilot.runtime.session import Session
+
+    gateway = MockGateway(VehicleState(speed_kmh=80.0, gear=Gear.D))
+    llm = ScriptedLLM(
+        [
+            ModelResponse(
+                tool_calls=[
+                    ToolCall(
+                        id="c1",
+                        name="open_close_window",
+                        args={"window": "driver", "action": "open", "percent": 30},
+                    )
+                ]
+            )
+        ]
+    )
+    runtime = AgentRuntime(llm=llm, tools=build_registry(), gateway=gateway)
+    session = Session.new()
+
+    await runtime.run("打开车窗", session=session, stream=EventStream("r-1", [MemorySink()]))
+    result = await runtime.run(
+        "算了，不用了", session=session, stream=EventStream("r-2", [MemorySink()])
+    )
+
+    assert result.state is RunState.COMPLETED
+    assert result.answer == "已取消，没有执行。"
+    assert gateway.audit == []
+    assert not session.has_pending
+
+
+async def test_confirmation_reevaluates_policy_on_current_state():
+    """确认前是 P 挡，确认时已挂 D 挡：策略重跑后必须拒绝。"""
+    from cabinpilot.gateway.base import Gear
+    from cabinpilot.runtime.session import Session
+
+    gateway = MockGateway()  # P 挡、车速 0
+    llm = ScriptedLLM(
+        [
+            ModelResponse(
+                tool_calls=[ToolCall(id="c1", name="lock_unlock_door", args={"action": "unlock"})]
+            ),
+            ModelResponse(text="车辆未停稳，不能解锁。"),
+        ]
+    )
+    runtime = AgentRuntime(llm=llm, tools=build_registry(), gateway=gateway)
+    session = Session.new()
+
+    first = await runtime.run(
+        "解锁车门", session=session, stream=EventStream("r-1", [MemorySink()])
+    )
+    assert first.state is RunState.WAITING_CONFIRMATION
+
+    gateway.preset(gear=Gear.D, speed_kmh=30.0)  # 用户确认前车动了
+    second = await runtime.run(
+        "确认", session=session, stream=EventStream("r-2", [MemorySink()])
+    )
+
+    assert (await gateway.snapshot()).doors_locked is True
+    assert gateway.audit == []
+    assert second.tool_results[0]["code"] == "POLICY_DENIED"
+
+
+async def test_topic_change_drops_pending_without_executing():
+    from cabinpilot.gateway.base import Gear, VehicleState
+    from cabinpilot.runtime.session import Session
+
+    gateway = MockGateway(VehicleState(speed_kmh=80.0, gear=Gear.D))
+    llm = ScriptedLLM(
+        [
+            ModelResponse(
+                tool_calls=[
+                    ToolCall(
+                        id="c1",
+                        name="open_close_window",
+                        args={"window": "driver", "action": "open", "percent": 30},
+                    )
+                ]
+            ),
+            ModelResponse(text="周末可能下雨。"),
+        ]
+    )
+    runtime = AgentRuntime(llm=llm, tools=build_registry(), gateway=gateway)
+    session = Session.new()
+
+    await runtime.run("打开车窗", session=session, stream=EventStream("r-1", [MemorySink()]))
+    sink = MemorySink()
+    await runtime.run("周末天气怎么样", session=session, stream=EventStream("r-2", [sink]))
+
+    resolved = sink.find(EventType.CONFIRM_RESOLVED)
+    assert resolved and resolved[0].payload["approved"] is False
+    assert gateway.audit == []
+
+
+async def test_multi_turn_slot_inheritance_in_one_session():
+    """「副驾也一样」要能继承上一轮的 24°C（跨 Run 的 Session 上下文）。"""
+    from cabinpilot.runtime.session import Session
+
+    gateway = MockGateway()
+    llm = RuleLLM.from_yaml(SCRIPT)
+    runtime = AgentRuntime(llm=llm, tools=build_registry(), gateway=gateway)
+    session = Session.new()
+
+    await runtime.run("把空调调到24度", session=session, stream=EventStream("r-1", [MemorySink()]))
+    await runtime.run("副驾也一样", session=session, stream=EventStream("r-2", [MemorySink()]))
+
+    state = await gateway.snapshot()
+    assert state.ac["driver"].celsius == 24
+    assert state.ac["passenger"].celsius == 24
+    # 槽位记忆可用于 UI / 断点恢复
+    assert session.slots["set_ac_temperature"]["zone"] == "passenger"
+
+
+async def test_policy_denial_reaches_model_and_user():
+    from cabinpilot.gateway.base import Gear, VehicleState
+
+    gateway = MockGateway(VehicleState(speed_kmh=80.0, gear=Gear.D))
+    llm = ScriptedLLM(
+        [
+            ModelResponse(
+                tool_calls=[ToolCall(id="c1", name="lock_unlock_door", args={"action": "lock"})]
+            ),
+            ModelResponse(text="行驶中不能操作门锁，请先停车。"),
+        ]
+    )
+    runtime = AgentRuntime(llm=llm, tools=build_registry(), gateway=gateway)
+    sink = MemorySink()
+    result = await runtime.run("锁车", stream=EventStream("r-1", [sink]))
+
+    rejected = sink.find(EventType.TOOL_REJECTED)[0]
+    assert rejected.payload["code"] == "POLICY_DENIED"
+    assert rejected.payload["rule"] == "door_lock_requires_park"
+    assert result.answer == "行驶中不能操作门锁，请先停车。"
+    # 拒绝原因会回灌给模型（它能向用户解释，而不是静默失败）
+    assert "POLICY_DENIED" in "\n".join(m.content or "" for m in llm.calls[-1])
+
+
 # ---------------------------------------------------------------- M1: 上下文 / artifact
 async def test_big_tool_result_is_externalized_to_artifact(tmp_path):
     class BigArgs(BaseModel):

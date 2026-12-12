@@ -15,7 +15,9 @@ from cabinpilot.llm.mock import RuleLLM
 from cabinpilot.runtime.budget import Budget
 from cabinpilot.runtime.context import ContextBuilder
 from cabinpilot.runtime.loop import AgentRuntime
+from cabinpilot.tools.policy import Policy
 from cabinpilot.tools.registry import ToolRegistry
+from cabinpilot.tools.schemas import RiskLevel
 from cabinpilot.tools.vehicle import build_registry
 
 
@@ -66,5 +68,6 @@ def create_app(config: Config | None = None, *, gateway: Gateway | None = None) 
         context=context,
         artifacts_dir=config.runtime.artifacts_dir,
         tool_result_max_chars=config.runtime.tool_result_max_chars,
+        policy=Policy(confirm_risk=RiskLevel(config.runtime.confirm_risk)),
     )
     return App(config=config, llm=llm, gateway=gw, tools=tools, runtime=runtime)
