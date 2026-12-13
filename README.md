@@ -4,7 +4,7 @@
 
 这不是「接个大模型 API 的聊天机器人」，重点在 Runtime：**状态机、工具 Schema 与安全门控、幂等与断点恢复、端云路由、评测闭环**。
 
-当前进度：**M2（会话 + 10 工具 + L0–L3 策略门控 + 二次确认）**。路线图见 [ARCHITECTURE.md](ARCHITECTURE.md)。
+当前进度：**M3（真实车控边界：C++17 网关 + Unix Socket + 故障注入）**。路线图见 [ARCHITECTURE.md](ARCHITECTURE.md)。
 
 ---
 
@@ -35,8 +35,10 @@ LLM ──提议 ToolCall──▶ Schema 校验 ──▶ Policy（代码）─
 
 ```bash
 make setup                 # uv 创建 .venv（Python 3.11）并安装依赖
-make test                  # 80 个单测
-make demo                  # 10 轮演示（同一会话）：多轮继承 + 确认 + 行驶门控，无需网络/API key
+make test                  # 92 个单测（含 12 个跑真实 C++ 网关进程的协议/故障/端到端测试）
+make demo                  # 10 轮演示：多轮继承 + 确认 + 行驶门控（进程内 mock 车控）
+make gateway               # 编译 C++ 网关（零第三方依赖，离线可编）
+make gateway-demo          # 同一套 10 轮演示，但车控走真实进程边界
 
 make run Q="把空调调到24度"  # 单轮
 ```
@@ -78,9 +80,24 @@ CLI / (M6) Web HMI ── SSE
 │ tools/vehicle.py   10 个工具（薄翻译层）                 │
 ├───────────────────────────────────────────────────────┤
 │ llm/  mock（现在） → openai-compatible / llama.cpp（M8）│
-│ gateway/ mock（现在） → C++17 Unix Socket 网关（M3）    │
+│ gateway/ mock（进程内） | Unix Socket → C++17 网关      │
 └───────────────────────────────────────────────────────┘
 ```
+
+## C++ 车控网关（M3）
+
+网关是「Agent 的最后一公里」：真实车控不是 REST API，而是状态化、实时、安全关键的信号系统。
+
+```
+Python Runtime ──JSONL / Unix Socket──▶ C++17 Gateway ──▶ 车辆状态机
+   （决策/策略）                          （校验/限流/审计/故障注入）
+```
+
+- **零第三方依赖**：自带 `json_mini.h`（~300 行，覆盖协议子集 + `\uXXXX`/代理对），只需 `clang++`，`make gateway` 不联网。
+- **协议**：一行一个 JSON，同连接可连续发；错误码 `INVALID_ARGS / SAFETY_VIOLATION / UNSUPPORTED / UNAVAILABLE`。
+- **第二道防线**：行驶中开窗硬上限 30%、门锁需 P 挡、座椅加热需有人——上层校验被绕过也拦得住。
+- **故障注入**：`--fault-on set_ac --fault-kind timeout|disconnect|error`、`--latency-ms`，用来实测 Runtime 的超时/降级路径（不是只写在设计里）。
+- **语义对齐测试**：同一组非法命令发给 mock 与 C++ 网关，断言两边给同一个错误码（`test_mock_and_cpp_gateway_agree_on_semantics`）。
 
 ### 上下文：压缩丢过程，不丢事实
 
@@ -108,9 +125,11 @@ src/cabinpilot/
   runtime/          state / budget / events / loop / prompts / context / tokens / artifacts / session
   tools/            schemas / registry / policy / vehicle（10 个工具）
   llm/              base（协议）/ mock
-  gateway/          base（协议）/ mock（进程内车控模拟）
+  gateway/          base（协议）/ mock（进程内）/ client（Unix Socket）
+gateway/            Makefile + src/main.cpp + src/json_mini.h（C++17，零依赖）
+scripts/            demo-gateway.sh（起网关 → 跑同一套演示 → 收尾）
 config/             默认配置 + mock 演示脚本
-tests/              80 个单测：状态机、预算、Schema、策略、会话/确认、网关、上下文、artifact、端到端 loop
+tests/              92 个单测：状态机、预算、Schema、策略、会话/确认、网关协议/故障、上下文、artifact、端到端 loop
 ```
 
 ## 路线图
@@ -120,7 +139,7 @@ tests/              80 个单测：状态机、预算、Schema、策略、会话
 | M0 | 骨架 + 契约 + 状态机 + mock 全链路 | ✅ |
 | M1 | 上下文分层/压缩 + artifact 外置 + trace 增强 | ✅ |
 | M2 | Session 跨轮 + 10 个工具 + L0–L3 策略门控 + 二次确认 | ✅ |
-| M3 | C++17 车控网关（Unix Socket、故障注入）+ Python 适配 | 待做 |
+| M3 | C++17 车控网关（Unix Socket、零依赖 JSON、故障注入） | ✅ |
 | M4 | SQLite + 幂等键 + `kill -9` 断点恢复 | 待做 |
 | M5 | 20 条场景评测 + 失败分类 → `make eval` | 待做 |
 | M6 | Web HMI（车况卡片 + Trace 面板）+ 演示视频 | 待做 |
@@ -130,10 +149,12 @@ tests/              80 个单测：状态机、预算、Schema、策略、会话
 
 ## 已知限制（写清楚比藏起来好）
 
+- **网关是车控模拟器，不是真实 CAN/SOA**：没有 CAN 帧、没有 ISO 26262 功能安全、没有 MCU 实时性；它的价值是「同样的状态/校验/故障语义」。
+- `preset` 是调试口子（`--no-preset` 可关），真实网关不会有。
 - **Session 只在内存**：「已确认/待确认」与历史杀进程就丢；跨重启恢复是 M4。
 - **确认/取消是词表分类**（`classify_confirmation`），不是意图模型；保守策略是「拿不准就不算确认」。M8 可换小模型分类。
 - **多轮槽填充靠模型理解上下文**（「副驾也一样」）；mock 用 `inherit_tool` 规则模拟，**不代表真实模型能力**。
 - 上下文 memory / RAG 层接口留好了，但还没有内容源（M8/M9）；`answer_from_manual` 目前返回占位答案。
 - token 计量是估算（中文字数 ≈ token），不是真 tokenizer；够做预算，不够做成本结算。
-- 目前无持久化：Run 失败即丢，恢复能力在 M4。
+- 网关单机、无鉴权/TLS（本地 Unix Socket）；量产需要权限隔离与签名。
 - 没有延迟/成功率数字——等 M5 有评测集再填，不先编。

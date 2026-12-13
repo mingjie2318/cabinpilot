@@ -11,7 +11,7 @@
 | Tool Registry | 参数 Schema 校验、风险/幂等元数据 | 判断车况是否允许 |
 | Policy（M2） | 车况门控、风险分级、是否需要确认 | 执行 |
 | Executor（M4） | 幂等键、重试、超时、审计 | 决定业务语义 |
-| Gateway | 维护车辆状态、二次校验、限流、审计 | 理解自然语言 |
+| Gateway（C++17） | 维护车辆状态、二次校验、限流、审计、故障注入 | 理解自然语言、决定要不要确认 |
 
 **核心不变式（面试就讲这几条）**
 
@@ -143,6 +143,48 @@ ToolSpec(
 
 超预算 → `budget_exceeded` + `FAILED`，不是让模型「再试一次」。
 
+
+## 5.1 车控网关协议（M3 已实现）
+
+**进程边界**：Python Runtime ⇄ Unix Domain Socket ⇄ C++17 网关。换实现的收益不是性能，而是
+「最后一公里」变成真实的状态化系统：会超时、会断连、会拒绝。
+
+**协议**：一行一个 JSON，同一连接可连续发多条。
+
+```json
+{"id":"c-1","cmd":"set_ac","args":{"zone":"driver","celsius":24}}
+{"id":"c-1","ok":true,"data":{"zone":"driver","ac":{"celsius":24.0,"fan":1}}}
+{"id":"c-1","ok":false,"code":"SAFETY_VIOLATION","message":"空调温度越界: 40（允许 16–30）"}
+```
+
+**命令**：`get_state / set_ac / set_fan / set_seat_heating / set_window / set_door_lock / navigate / search_charging / play_media / manual_search`（+ 调试用 `preset`）。
+
+**错误码**：`INVALID_ARGS`（参数）、`SAFETY_VIOLATION`（物理/状态约束）、`UNSUPPORTED`（未知命令）、`UNAVAILABLE`（注入故障/内部错）。客户端另加 `TIMEOUT`（自己等超时后主动断开）。
+
+**并发模型**：`accept` 后每连接一个线程，车辆状态由 `std::mutex` 保护 —— 命令之间串行化，
+等价于「车控指令在总线上排队」的语义；读取 `snapshot` 也走同一把锁。
+
+**零第三方依赖**：自带 `gateway/src/json_mini.h`（~300 行），覆盖 object/array/string（含
+`\uXXXX` 与代理对）/number/bool/null。理由：车控组件多一个依赖就多一份供应链与审核成本，
+而 900KB 模板单头会显著拖慢编译。代价：只支持协议需要的子集（无注释、无 NaN/Infinity），
+解析失败一律 `INVALID_ARGS`（fail-closed）。
+
+**为什么网关不做「要不要确认」**：确认是产品/交互策略，会随车型、法规、场景变化；网关只认
+物理与状态约束。两层各自守住自己的边界，才不会有「改了一处、另一处失守」。
+
+**故障注入（给 Runtime 做实测）**
+
+| 参数 | 效果 | 验证的 Runtime 行为 |
+| --- | --- | --- |
+| `--fault-on set_ac --fault-kind timeout` | 该命令睡 30s | 客户端超时 → `GatewayError(TIMEOUT)`，Run 不挂死 |
+| `--fault-kind disconnect` | 直接断开 | 重连失败 → `UNAVAILABLE`，用户看到「车控暂时不可用」 |
+| `--fault-kind error` | 返回注入错误码 | 错误码透传到事件与回答 |
+| `--latency-ms 800` | 每条命令加延迟 | M5 的 p95 延迟评测 |
+| `--no-preset` | 关掉调试口子 | 生产化最小的一个开关 |
+
+**一致性测试**：`test_mock_and_cpp_gateway_agree_on_semantics` 把同一组非法命令同时发往
+进程内 mock 与 C++ 网关，断言错误码一致 —— 两套实现不能靠人肉同步。
+
 ## 6. 端云协同（M8）
 
 | 场景 | 路由 | 理由 |
@@ -194,6 +236,6 @@ ToolSpec(
 
 ## 9. 路线图上的设计位
 
-- **M3 真实边界**：C++17 网关（Unix Socket、JSONL、故障注入），Python 侧只换 transport，`Policy`/工具定义不变。
 - **M4 持久化**：`tasks / runs / events / tool_calls / checkpoints + sessions`；确认态要落库（目前 `Session.pending` 在内存，杀进程会丢）；`tool_calls.idempotency_key` 唯一索引兼作结果日志，执行顺序 `intent → execute → result → checkpoint`。
+
 - **M5 评测**：YAML 场景（初始车况、多轮输入、期望终态、禁止工具、必须包含文本）+ 失败分类（`WRONG_TOOL`/`WRONG_ARGS`/`UNDER_BLOCK`/`RECOVERY_DUP`/...）；`rule` 字段直接支持「策略误拦/漏拦」统计。
