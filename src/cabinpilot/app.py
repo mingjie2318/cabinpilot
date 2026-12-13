@@ -9,6 +9,7 @@ from dataclasses import dataclass
 
 from cabinpilot.config import Config
 from cabinpilot.gateway.base import Gateway
+from cabinpilot.gateway.client import UnixSocketGateway
 from cabinpilot.gateway.mock import MockGateway
 from cabinpilot.llm.base import LLMClient
 from cabinpilot.llm.mock import RuleLLM
@@ -41,8 +42,9 @@ def build_llm(config: Config) -> LLMClient:
 def build_gateway(config: Config) -> Gateway:
     if config.gateway.backend == "mock":
         return MockGateway()
-    # M3: UnixSocketGateway
-    raise ValueError(f"暂不支持的 gateway.backend: {config.gateway.backend}（M3 接入 C++ 网关）")
+    if config.gateway.backend == "unix":
+        return UnixSocketGateway(config.gateway.socket, timeout_s=config.gateway.timeout_s)
+    raise ValueError(f"暂不支持的 gateway.backend: {config.gateway.backend}")
 
 
 def create_app(config: Config | None = None, *, gateway: Gateway | None = None) -> App:
