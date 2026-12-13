@@ -28,8 +28,14 @@ demo: ## 脚本化 mock 演示（无需网络 / API key）
 eval: ## 场景评测（M5 起可用）
 	@$(PY) -m cabinpilot.eval.runner
 
-gateway: ## 编译 C++ 车控网关（M3）
+gateway: ## 编译 C++ 车控网关（零第三方依赖）
 	@$(MAKE) -C gateway
+
+gateway-run: gateway ## 前台启动网关（Ctrl-C 退出）
+	@gateway/build/cabinpilot-gateway --socket /tmp/cabinpilot.sock --verbose
+
+gateway-demo: gateway ## 用 C++ 网关跑同一套 10 轮演示
+	@bash scripts/demo-gateway.sh
 
 clean:
 	@rm -rf .venv traces .pytest_cache **/__pycache__

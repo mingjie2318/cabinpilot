@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import inspect
 import json
 import sys
 import uuid
@@ -41,6 +42,9 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--config", type=Path, default=None, help="配置文件路径")
     parser.add_argument("--quiet", action="store_true", help="不打印 trace")
     parser.add_argument("--json", action="store_true", help="输出结构化 JSON")
+    parser.add_argument(
+        "--gateway", choices=["mock", "unix"], default=None, help="覆盖配置里的车控网关后端"
+    )
     return parser.parse_args(argv)
 
 
@@ -87,8 +91,20 @@ def _print_turn(index: int, utterance: str, out: dict[str, Any]) -> None:
     print(f"   · state={out['state']} steps={budget['steps']} tokens={budget['tokens']}")
 
 
+async def _apply_preset(gateway: Any, preset: dict[str, Any]) -> None:
+    """mock 与 unix 两种网关的 preset 一个同步一个异步，这里统一。"""
+    fn = getattr(gateway, "preset", None)
+    if fn is None:
+        return
+    result = fn(**preset)
+    if inspect.isawaitable(result):
+        await result
+
+
 async def _main_async(args: argparse.Namespace) -> int:
     config = Config.load(args.config)
+    if args.gateway:
+        config.gateway.backend = args.gateway
     app = create_app(config)
     session = Session.new()
 
@@ -103,7 +119,7 @@ async def _main_async(args: argparse.Namespace) -> int:
     ok = True
     for index, (utterance, preset) in enumerate(turns, start=1):
         if preset:
-            app.gateway.preset(**preset)  # type: ignore[attr-defined]
+            await _apply_preset(app.gateway, preset)
         out = await _run_once(app, session, utterance, args.quiet)
         if out["error"]:
             ok = False
