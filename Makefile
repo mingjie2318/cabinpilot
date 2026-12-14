@@ -37,5 +37,8 @@ gateway-run: gateway ## 前台启动网关（Ctrl-C 退出）
 gateway-demo: gateway ## 用 C++ 网关跑同一套 10 轮演示
 	@bash scripts/demo-gateway.sh
 
+recover: gateway ## 断点恢复演示：两种崩溃时机 + 网关侧副作用计数
+	@bash scripts/demo-recover.sh
+
 clean:
-	@rm -rf .venv traces .pytest_cache **/__pycache__
+	@rm -rf .venv traces artifacts data .pytest_cache **/__pycache__
