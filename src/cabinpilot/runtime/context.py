@@ -49,6 +49,27 @@ class TaskState:
         bucket.append(text)
         del bucket[:-keep]
 
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "goal": self.goal,
+            "constraints": list(self.constraints),
+            "executed": list(self.executed),
+            "failures": list(self.failures),
+            "pending_confirmation": self.pending_confirmation,
+        }
+
+    @classmethod
+    def from_dict(cls, raw: dict[str, Any] | None) -> TaskState:
+        if not raw:
+            return cls()
+        return cls(
+            goal=raw.get("goal", ""),
+            constraints=list(raw.get("constraints") or []),
+            executed=list(raw.get("executed") or []),
+            failures=list(raw.get("failures") or []),
+            pending_confirmation=raw.get("pending_confirmation"),
+        )
+
     def render(self) -> str:
         lines = [TASK_STATE_HEADER, f"目标：{self.goal or '（未设置）'}"]
         if self.constraints:

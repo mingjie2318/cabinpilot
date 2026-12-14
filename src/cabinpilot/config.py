@@ -50,12 +50,19 @@ class MockConfig(BaseModel):
     script: Path = Path("config/mock/demo.yaml")
 
 
+class StorageConfig(BaseModel):
+    enabled: bool = True
+    path: Path = Path("data/cabinpilot.db")
+    lease_ttl_s: float = 120.0
+
+
 class Config(BaseModel):
     llm: LLMConfig = Field(default_factory=LLMConfig)
     runtime: RuntimeConfig = Field(default_factory=RuntimeConfig)
     gateway: GatewayConfig = Field(default_factory=GatewayConfig)
     trace: TraceConfig = Field(default_factory=TraceConfig)
     mock: MockConfig = Field(default_factory=MockConfig)
+    storage: StorageConfig = Field(default_factory=StorageConfig)
 
     @classmethod
     def load(cls, path: Path | str | None = None) -> Config:
@@ -66,6 +73,7 @@ class Config(BaseModel):
         cfg.trace.dir = _resolve(cfg.trace.dir)
         cfg.mock.script = _resolve(cfg.mock.script)
         cfg.runtime.artifacts_dir = _resolve(cfg.runtime.artifacts_dir)
+        cfg.storage.path = _resolve(cfg.storage.path)
         return cfg
 
 

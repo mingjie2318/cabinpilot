@@ -32,3 +32,8 @@ trace:
 
 mock:
   script: config/mock/demo.yaml
+
+storage:
+  enabled: true
+  path: data/cabinpilot.db   # SQLite（WAL）：Session/Run/Event/ToolCall/Checkpoint
+  lease_ttl_s: 120           # Run 租约；过期才允许别的进程接管恢复

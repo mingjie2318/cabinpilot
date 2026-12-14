@@ -40,10 +40,14 @@ class PendingConfirmation:
     reason: str
     risk: str
     rule: str = ""
+    run_id: str = ""
     remaining: list[dict[str, Any]] = field(default_factory=list)
     created_at: float = field(default_factory=time.monotonic)
 
-    def to_payload(self) -> dict[str, Any]:
+    def to_payload(self, *, include_remaining: bool = False) -> dict[str, Any]:
+        remaining: Any = len(self.remaining)
+        if include_remaining:
+            remaining = list(self.remaining)
         return {
             "call_id": self.call_id,
             "tool": self.tool,
@@ -51,8 +55,23 @@ class PendingConfirmation:
             "reason": self.reason,
             "risk": self.risk,
             "rule": self.rule,
-            "remaining": len(self.remaining),
+            "run_id": self.run_id,
+            "remaining": remaining,
         }
+
+    @classmethod
+    def from_dict(cls, raw: dict[str, Any]) -> PendingConfirmation:
+        remaining = raw.get("remaining") or []
+        return cls(
+            call_id=raw["call_id"],
+            tool=raw["tool"],
+            args=dict(raw.get("args") or {}),
+            reason=raw.get("reason", ""),
+            risk=raw.get("risk", ""),
+            rule=raw.get("rule", ""),
+            run_id=raw.get("run_id", ""),
+            remaining=[dict(item) for item in remaining],
+        )
 
     def waited_s(self) -> float:
         return round(time.monotonic() - self.created_at, 3)
@@ -91,6 +110,28 @@ class Session:
     @property
     def has_pending(self) -> bool:
         return self.pending is not None
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "session_id": self.session_id,
+            "task_state": self.task_state.to_dict(),
+            "pending": self.pending.to_payload(include_remaining=True) if self.pending else None,
+            "slots": dict(self.slots),
+            "history": [m.model_dump(mode="json") for m in self.history],
+        }
+
+    @classmethod
+    def from_dict(cls, raw: dict[str, Any]) -> Session:
+        session = cls(
+            session_id=raw["session_id"],
+            task_state=TaskState.from_dict(raw.get("task_state")),
+            slots=dict(raw.get("slots") or {}),
+        )
+        pending = raw.get("pending")
+        if pending:
+            session.pending = PendingConfirmation.from_dict(pending)
+        session.history = [Message.model_validate(item) for item in raw.get("history") or []]
+        return session
 
 
 def classify_confirmation(text: str) -> str | None:
