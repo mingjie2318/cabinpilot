@@ -47,6 +47,40 @@ class ScriptedLLM:
         return ModelResponse(text=self._fallback_text, usage=Usage(), model="mock-scripted")
 
 
+class PipelineLLM:
+    """无状态的多步演示模型：按「历史里已有几条工具结果」决定下一步。
+
+    关键性质：不依赖内存里的脚本游标。进程被 kill -9 后重启、history 从 SQLite
+    读回来，它仍然会给出同一条下一步 —— 这是做恢复测试的前提。
+    """
+
+    def __init__(self, steps: list[ToolCall | str], *, model: str = "mock-pipeline") -> None:
+        if not steps:
+            raise ValueError("PipelineLLM 至少需要一步")
+        self.steps = steps
+        self.model = model
+        self.calls: list[list[Message]] = []
+
+    async def chat(self, messages: list[Message], tools: list[dict[str, Any]]) -> ModelResponse:
+        self.calls.append(messages)
+        done = sum(1 for m in messages if m.role == Role.TOOL)
+        step = self.steps[min(done, len(self.steps) - 1)]
+        usage = Usage(prompt_tokens=_approx_tokens(messages), latency_ms=0.0)
+        if isinstance(step, ToolCall):
+            return ModelResponse(
+                tool_calls=[
+                    ToolCall(
+                        id=f"call_pipe_{done + 1}",
+                        name=step.name,
+                        args=dict(step.args),
+                    )
+                ],
+                usage=usage,
+                model=self.model,
+            )
+        return ModelResponse(text=str(step), usage=usage, model=self.model)
+
+
 class RuleLLM:
     """关键词规则 mock：给 CLI demo 和「无 key 演示」用。"""
 

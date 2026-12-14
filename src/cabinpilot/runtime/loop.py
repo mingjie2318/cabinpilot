@@ -15,6 +15,8 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+import os
+import signal
 import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -24,6 +26,7 @@ from cabinpilot.gateway.base import Gateway, GatewayError
 from cabinpilot.llm.base import LLMClient, Message, ModelResponse, Role, ToolCall
 from cabinpilot.runtime.artifacts import ArtifactStore
 from cabinpilot.runtime.budget import Budget, BudgetExceeded, BudgetTracker
+from cabinpilot.runtime.checkpoint import RunCheckpoint, idem_key
 from cabinpilot.runtime.context import ContextBuilder, ContextPack, TaskState
 from cabinpilot.runtime.events import EventStream, EventType, NullSink
 from cabinpilot.runtime.prompts import PROMPT_VERSION, SYSTEM_PROMPT
@@ -33,6 +36,7 @@ from cabinpilot.runtime.session import (
     classify_confirmation,
 )
 from cabinpilot.runtime.state import RunState, StateMachine
+from cabinpilot.runtime.store import Store, StoreEventSink
 from cabinpilot.tools.policy import Policy
 from cabinpilot.tools.registry import ToolError, ToolNotFound, ToolRegistry
 
@@ -48,6 +52,7 @@ class RunResult:
     error: str | None = None
     session_id: str | None = None
     pending: dict[str, Any] | None = None
+    recovered: bool = False
 
     @property
     def needs_confirmation(self) -> bool:
@@ -67,6 +72,9 @@ class AgentRuntime:
         artifacts_dir: Path | None = None,
         tool_result_max_chars: int = 2000,
         policy: Policy | None = None,
+        store: Store | None = None,
+        lease_ttl_s: float = 120.0,
+        crash_plan: tuple[str, int] | None = None,
     ) -> None:
         self.llm = llm
         self.tools = tools
@@ -78,6 +86,11 @@ class AgentRuntime:
         self.tool_result_max_chars = tool_result_max_chars
         self.policy = policy or Policy()
         self.schema_version = _schema_version(tools)
+        self.store = store
+        self.lease_ttl_s = lease_ttl_s
+        # 演示/测试用：在指定时机 kill -9 自己，验证恢复路径（mode, 第 N 个工具之后）
+        self.crash_plan = crash_plan
+        self._tools_executed = 0
 
     # ------------------------------------------------------------------ run
     async def run(
@@ -96,6 +109,19 @@ class AgentRuntime:
         result = RunResult(run_id=run_id, state=RunState.IDLE, session_id=session.session_id)
         artifacts = ArtifactStore(self.artifacts_dir, run_id) if self.artifacts_dir else None
 
+        self._tools_executed = 0
+        if self.store is not None:
+            events.add_sink(StoreEventSink(self.store))
+            self.store.start_run(
+                run_id,
+                session.session_id,
+                utterance,
+                prompt_version=PROMPT_VERSION,
+                tool_schema_version=self.schema_version,
+                lease_ttl_s=self.lease_ttl_s,
+            )
+            self.store.save_session(session)
+
         events.emit(
             EventType.RUN_STARTED,
             utterance=utterance,
@@ -110,9 +136,13 @@ class AgentRuntime:
             if session.has_pending:
                 verdict = classify_confirmation(utterance)
                 if verdict is not None:
-                    return await self._resolve_confirmation(
+                    pending = session.pending
+                    assert pending is not None
+                    resolved = await self._resolve_confirmation(
                         utterance, verdict, sm, events, session, tracker, result, artifacts
                     )
+                    self._close_superseded_run(pending, approved=verdict == "confirm")
+                    return resolved
                 # 用户改口：原待确认操作直接丢弃，**不执行**（安全默认）
                 pending = session.pending
                 assert pending is not None
@@ -123,6 +153,7 @@ class AgentRuntime:
                     **pending.to_payload(),
                 )
                 session.clear_pending()
+                self._close_superseded_run(pending, approved=False, reason="用户改口")
 
             session.record_utterance(utterance)
             if not session.task_state.goal:
@@ -137,11 +168,151 @@ class AgentRuntime:
             )
             result.error = str(exc)
             result.state = self._fail(sm, events, reason=str(exc), code="BUDGET_EXCEEDED")
+            if self.store is not None:
+                self.store.save_session(session)
+                self.store.finish_run(
+                    run_id, "FAILED", state=str(result.state), error=result.error
+                )
             return self._finish(result, tracker)
         except Exception as exc:  # noqa: BLE001 —— Runtime 必须兜底，不能让进程崩
             result.error = f"{type(exc).__name__}: {exc}"
             result.state = self._fail(sm, events, reason=result.error, code="INTERNAL_ERROR")
+            if self.store is not None:
+                self.store.save_session(session)
+                self.store.finish_run(
+                    run_id, "FAILED", state=str(result.state), error=result.error
+                )
             return self._finish(result, tracker)
+
+    # --------------------------------------------------------------- resume
+    async def resume(
+        self, run_id: str, *, stream: EventStream | None = None, force: bool = False
+    ) -> RunResult:
+        """从最后一个 checkpoint 继续一个被 kill / 断电打断的 Run。
+
+        恢复顺序（每一步都基于已提交事务，不依赖内存）：
+          1. 读 Run + Session（含待确认项）+ 最近 checkpoint；
+          2. 等确认的 Run 继续等，**绝不自动执行**；
+          3. 抢租约（别的进程还活着就拒绝接管）；
+          4. 处理「intent 已写、result 未写」的在途调用（幂等工具重放，非幂等标 UNKNOWN）；
+          5. 回到模型循环，把剩下的事做完。
+        """
+        if self.store is None:
+            raise RuntimeError("未配置 store，无法恢复")
+        run = self.store.get_run(run_id)
+        if run is None:
+            raise KeyError(f"run 不存在: {run_id}")
+
+        session = self.store.load_session(run["session_id"])
+        events = stream or EventStream(run_id, [NullSink()])
+        events.add_sink(StoreEventSink(self.store))
+        events.ensure_min_seq(self.store.max_event_seq(run_id))
+
+        if run["status"] == "WAITING_CONFIRMATION" or session.has_pending:
+            events.emit(
+                EventType.RECOVERY_STARTED,
+                previous_state=run.get("state"),
+                action="wait_for_confirmation",
+            )
+            return RunResult(
+                run_id=run_id,
+                state=RunState.WAITING_CONFIRMATION,
+                session_id=session.session_id,
+                pending=session.pending.to_payload() if session.pending else None,
+                recovered=True,
+            )
+
+        if not self.store.claim_run(run_id, self.lease_ttl_s, force=force):
+            raise RuntimeError(f"该 Run 的租约仍有效（另一个进程正在跑）: {run_id}")
+
+        checkpoint = RunCheckpoint.restore(self.store.latest_checkpoint(run_id))
+        sm = StateMachine(state=RunState.THINKING)
+        tracker = BudgetTracker(self.budget)
+        checkpoint.apply_to(tracker)
+        seen = set(checkpoint.seen)
+        result = RunResult(
+            run_id=run_id,
+            state=sm.state,
+            session_id=session.session_id,
+            tool_results=list(checkpoint.tool_results),
+            recovered=True,
+        )
+        artifacts = ArtifactStore(self.artifacts_dir, run_id) if self.artifacts_dir else None
+        in_flight = self.store.in_flight_calls(run_id)
+
+        events.emit(
+            EventType.RECOVERY_STARTED,
+            previous_state=checkpoint.state,
+            steps=checkpoint.steps,
+            in_flight=[row["tool"] for row in in_flight],
+        )
+
+        try:
+            if in_flight:
+                # 恢复时只认「有在途副作用」这一种情况：先回到 WAITING_TOOL 再逐个处理，
+                # 这是状态机里唯一合法的「待执行」入口。
+                self._goto(sm, events, RunState.WAITING_TOOL)
+                for row in in_flight:
+                    await self._replay_in_flight(row, sm, events, session, result, artifacts)
+                self._goto(sm, events, RunState.THINKING)
+            self._persist(session, sm, tracker, seen, result)
+            return await self._loop(sm, events, session, tracker, result, artifacts, seen=seen)
+        except BudgetExceeded as exc:
+            result.error = str(exc)
+            result.state = self._fail(sm, events, reason=str(exc), code="BUDGET_EXCEEDED")
+            self.store.finish_run(run_id, "FAILED", state=str(result.state), error=result.error)
+            return self._finish(result, tracker)
+        except Exception as exc:  # noqa: BLE001
+            result.error = f"{type(exc).__name__}: {exc}"
+            result.state = self._fail(sm, events, reason=result.error, code="INTERNAL_ERROR")
+            self.store.finish_run(run_id, "FAILED", state=str(result.state), error=result.error)
+            return self._finish(result, tracker)
+
+    async def _replay_in_flight(
+        self,
+        row: dict[str, Any],
+        sm: StateMachine,
+        events: EventStream,
+        session: Session,
+        result: RunResult,
+        artifacts: ArtifactStore | None,
+    ) -> None:
+        """崩溃发生在「执行中」：幂等工具可安全重放，非幂等只能承认未知。"""
+        assert self.store is not None
+        call = ToolCall(id=row["call_id"], name=row["tool"], args=row["args"])
+        try:
+            spec = self.tools.get(call.name)
+            args = self.tools.validate(call.name, call.args)
+        except ToolError as exc:
+            outcome = {"tool": call.name, "ok": False, "code": "INVALID_ARGS", "reason": str(exc)}
+            self.store.finish_tool_call(row["idem_key"], "FAILED", outcome)
+            self._apply_outcome(call, outcome, session, result, artifacts, events, replay_of="recovery")
+            return
+
+        if not spec.idempotent:
+            outcome = {
+                "tool": call.name,
+                "ok": False,
+                "code": "UNKNOWN_RESULT",
+                "reason": "崩溃发生在非幂等执行中，结果未知，需要人工复核",
+            }
+            self.store.finish_tool_call(row["idem_key"], "FAILED", outcome)
+            self._apply_outcome(call, outcome, session, result, artifacts, events, replay_of="recovery")
+            return
+
+        events.emit(
+            EventType.RECOVERY_REPLAY,
+            tool=call.name,
+            call_id=call.id,
+            args=call.args,
+            reason="intent 已落库、result 缺失，幂等工具安全重放",
+        )
+        if sm.state is not RunState.EXECUTING:
+            self._goto(sm, events, RunState.EXECUTING)
+        outcome = await self._execute(call, spec, args, events)
+        self.store.finish_tool_call(row["idem_key"], "OK" if outcome["ok"] else "FAILED", outcome)
+        self._apply_outcome(call, outcome, session, result, artifacts, events, replay_of="recovery")
+        self._tools_executed += 1
 
     # --------------------------------------------------------------- loop
     async def _loop(
@@ -196,11 +367,10 @@ class AgentRuntime:
                 result=result,
                 artifacts=artifacts,
                 seen=seen,
+                tracker=tracker,
             )
             if suspended:
-                result.state = sm.state
-                result.pending = session.pending.to_payload() if session.pending else None
-                return self._finish(result, tracker)
+                return self._finish_suspended(result, session, sm, tracker, seen)
             self._goto(sm, events, RunState.THINKING)
 
     # ------------------------------------------------------------ confirm
@@ -243,12 +413,11 @@ class AgentRuntime:
             result=result,
             artifacts=artifacts,
             seen=set(),
+            tracker=tracker,
             already_confirmed=True,
         )
         if suspended:
-            result.state = sm.state
-            result.pending = session.pending.to_payload() if session.pending else None
-            return self._finish(result, tracker)
+            return self._finish_suspended(result, session, sm, tracker, set())
 
         self._goto(sm, events, RunState.THINKING)
         return await self._loop(sm, events, session, tracker, result, artifacts, seen=set())
@@ -264,6 +433,7 @@ class AgentRuntime:
         result: RunResult,
         artifacts: ArtifactStore | None,
         seen: set[str],
+        tracker: BudgetTracker,
         already_confirmed: bool = False,
     ) -> bool:
         """逐个处理调用。返回 True 表示挂起等确认（Run 结束在 WAITING_CONFIRMATION）。"""
@@ -310,6 +480,7 @@ class AgentRuntime:
                         reason=decision.reason,
                         risk=spec.risk.value,
                         rule=decision.rule,
+                        run_id=result.run_id,
                         remaining=[c.model_dump() for c in calls[index + 1 :]],
                     )
                 )
@@ -317,11 +488,46 @@ class AgentRuntime:
                 events.emit(EventType.CONFIRM_REQUESTED, **session.pending.to_payload())  # type: ignore[union-attr]
                 return True
 
+            # ---- 幂等：journal 里已有结果就直接复用，不再执行副作用 ----
+            key = idem_key(result.run_id, call.name, call.args)
+            if self.store is not None:
+                cached = self.store.get_tool_call(key)
+                if cached is not None and cached["status"] == "OK" and cached["result"]:
+                    seen.add(signature)
+                    self._apply_outcome(call, cached["result"], session, result, artifacts, events,
+                                        replay_of="journal")
+                    self._persist(session, sm, tracker, seen, result)
+                    continue
+                if cached is not None and cached["status"] == "STARTED" and not spec.idempotent:
+                    # 非幂等工具「执行中」崩溃：不能猜，交给人复核
+                    self._reject(
+                        events,
+                        session,
+                        result,
+                        call,
+                        "该操作上次执行结果未知，需要人工确认后再处理",
+                        "UNKNOWN_RESULT",
+                    )
+                    continue
+                self.store.begin_tool_call(
+                    idem_key=key,
+                    run_id=result.run_id,
+                    call_id=call.id,
+                    tool=call.name,
+                    args=call.args,
+                    risk=spec.risk.value,
+                    idempotent=spec.idempotent,
+                )
+                if self._should_crash("after-intent"):
+                    self._crash("after-intent")
+
             seen.add(signature)
             if sm.state is not RunState.EXECUTING:
                 self._goto(sm, events, RunState.EXECUTING)
             outcome = await self._execute(call, spec, args, events)
             result.tool_results.append(outcome)
+            if self.store is not None:
+                self.store.finish_tool_call(key, "OK" if outcome["ok"] else "FAILED", outcome)
 
             if outcome["ok"]:
                 session.task_state.record_action(_action_summary(call))
@@ -331,11 +537,103 @@ class AgentRuntime:
                     f"{call.name}: {outcome.get('reason') or outcome.get('code')}"
                 )
             session.history.append(self._tool_message(call, outcome, artifacts, events))
+
+            self._tools_executed += 1
+            self._persist(session, sm, tracker, seen, result)
+            if self._should_crash("after-result"):
+                self._crash("after-result")
         return False
+
+    def _apply_outcome(
+        self,
+        call: ToolCall,
+        outcome: dict[str, Any],
+        session: Session,
+        result: RunResult,
+        artifacts: ArtifactStore | None,
+        events: EventStream,
+        *,
+        replay_of: str,
+    ) -> None:
+        """复用一份已存在的执行结果（幂等命中 / 崩溃恢复）。"""
+        events.emit(
+            EventType.TOOL_RESULT,
+            call_id=call.id,
+            replayed=True,
+            replay_of=replay_of,
+            **{k: v for k, v in outcome.items() if k != "replayed"},
+        )
+        result.tool_results.append(outcome)
+        if outcome.get("ok"):
+            session.task_state.record_action(_action_summary(call))
+            session.record_slot(call.name, call.args)
+        else:
+            session.task_state.record_failure(
+                f"{call.name}: {outcome.get('reason') or outcome.get('code')}"
+            )
+        session.history.append(self._tool_message(call, outcome, artifacts, events))
 
     # ------------------------------------------------------------ helpers
     async def _ask(self, pack: ContextPack) -> ModelResponse:
         return await self.llm.chat(pack.messages, self.tools.schemas())
+
+    def _persist(
+        self,
+        session: Session,
+        sm: StateMachine,
+        tracker: BudgetTracker,
+        seen: set[str],
+        result: RunResult,
+    ) -> None:
+        """checkpoint = 会话（含待确认项）+ 逻辑状态 + 预算用量；先落库再继续跑。"""
+        if self.store is None:
+            return
+        self.store.save_session(session)
+        checkpoint = RunCheckpoint.capture(
+            state=sm.state, tracker=tracker, seen=seen, tool_results=result.tool_results
+        )
+        self.store.save_checkpoint(result.run_id, checkpoint.to_dict())
+        self.store.update_run_state(result.run_id, str(sm.state))
+        self.store.heartbeat(result.run_id, self.lease_ttl_s)
+
+    def _finish_suspended(
+        self,
+        result: RunResult,
+        session: Session,
+        sm: StateMachine,
+        tracker: BudgetTracker,
+        seen: set[str],
+    ) -> RunResult:
+        result.state = sm.state
+        result.pending = session.pending.to_payload() if session.pending else None
+        self._persist(session, sm, tracker, seen, result)
+        if self.store is not None:
+            # 等待态是「持久化的等待」，不是失败：重启后仍然等人确认
+            self.store.finish_run(
+                result.run_id, "WAITING_CONFIRMATION", state=str(sm.state)
+            )
+        return self._finish(result, tracker)
+
+    def _close_superseded_run(
+        self, pending: PendingConfirmation, *, approved: bool, reason: str = ""
+    ) -> None:
+        """待确认项被「下一轮会话」处理掉了：原 Run 不能一直挂在 WAITING_CONFIRMATION。"""
+        if self.store is None or not pending.run_id:
+            return
+        status = "COMPLETED" if approved else "CANCELLED"
+        note = "已由后续会话确认并处理" if approved else (reason or "待确认操作已取消")
+        self.store.finish_run(pending.run_id, status, state=status, answer=note)
+
+    def _should_crash(self, mode: str) -> bool:
+        if self.crash_plan is None:
+            return False
+        plan_mode, n = self.crash_plan
+        return plan_mode == mode and self._tools_executed == n
+
+    @staticmethod
+    def _crash(mode: str) -> None:
+        """模拟 kill -9：不 flush、不执行任何清理，验证「只靠已提交事务恢复」。"""
+        signal.raise_signal(signal.SIGKILL)
 
     def _respond(
         self,
@@ -358,6 +656,14 @@ class AgentRuntime:
             **tracker.snapshot(),
         )
         result.state = sm.state
+        if self.store is not None:
+            self._persist(session, sm, tracker, set(), result)
+            self.store.finish_run(
+                result.run_id,
+                "COMPLETED",
+                state=str(sm.state),
+                answer=answer,
+            )
         return self._finish(result, tracker)
 
     def _tool_message(

@@ -27,6 +27,9 @@ class EventType(StrEnum):
     TOOL_RESULT = "tool_result"
     CONFIRM_REQUESTED = "confirm_requested"
     CONFIRM_RESOLVED = "confirm_resolved"
+    RECOVERY_STARTED = "recovery_started"
+    RECOVERY_REPLAY = "recovery_replay"
+    CHECKPOINT_SAVED = "checkpoint_saved"
     ARTIFACT_WRITTEN = "artifact_written"
     ANSWER = "answer"
     BUDGET_EXCEEDED = "budget_exceeded"
@@ -94,6 +97,9 @@ class ConsoleSink:
         EventType.TOOL_RESULT: "←",
         EventType.CONFIRM_REQUESTED: "❓",
         EventType.CONFIRM_RESOLVED: "✅",
+        EventType.RECOVERY_STARTED: "♻",
+        EventType.RECOVERY_REPLAY: "↻",
+        EventType.CHECKPOINT_SAVED: "💾",
         EventType.ARTIFACT_WRITTEN: "📦",
         EventType.ANSWER: "💬",
         EventType.BUDGET_EXCEEDED: "⏱",
@@ -123,10 +129,16 @@ def _fmt(payload: dict[str, Any], limit: int = 160) -> str:
 class EventStream:
     """一个 Run 的事件发射器，负责 seq 单调递增 + 扇出到多个 sink。"""
 
-    def __init__(self, run_id: str, sinks: list[EventSink] | None = None) -> None:
+    def __init__(
+        self, run_id: str, sinks: list[EventSink] | None = None, *, start_seq: int = 0
+    ) -> None:
         self.run_id = run_id
         self._sinks: list[EventSink] = list(sinks or [])
-        self._seq = 0
+        self._seq = start_seq
+
+    def ensure_min_seq(self, seq: int) -> None:
+        """恢复一个 Run 时，seq 必须接在已落库的事件之后，否则会撞唯一索引被丢弃。"""
+        self._seq = max(self._seq, seq)
 
     def add_sink(self, sink: EventSink) -> None:
         self._sinks.append(sink)
