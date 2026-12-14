@@ -10,7 +10,8 @@
 | Runtime | 上下文、预算、状态、校验、门控、恢复、审计 | 直接改车辆信号 |
 | Tool Registry | 参数 Schema 校验、风险/幂等元数据 | 判断车况是否允许 |
 | Policy（M2） | 车况门控、风险分级、是否需要确认 | 执行 |
-| Executor（M4） | 幂等键、重试、超时、审计 | 决定业务语义 |
+| Executor | 幂等键、重试、超时、审计 | 决定业务语义 |
+| Store（SQLite） | 会话/运行/事件/工具调用/快照的事务持久化 | 业务判断 |
 | Gateway（C++17） | 维护车辆状态、二次校验、限流、审计、故障注入 | 理解自然语言、决定要不要确认 |
 
 **核心不变式（面试就讲这几条）**
@@ -185,6 +186,59 @@ ToolSpec(
 **一致性测试**：`test_mock_and_cpp_gateway_agree_on_semantics` 把同一组非法命令同时发往
 进程内 mock 与 C++ 网关，断言错误码一致 —— 两套实现不能靠人肉同步。
 
+
+## 5.2 持久化与断点恢复（M4 已实现）
+
+**核心不变式：副作用与状态必须一起持久化。** 顺序是
+
+```
+写 intent（tool_calls, status=STARTED, idem_key 主键）
+  → 执行
+  → 写 result（status=OK/FAILED + result_json）
+  → checkpoint（会话快照 + 状态机 + 预算用量）
+```
+
+任何一个箭头之后崩溃，重启都能判断该不该重放：
+
+| 崩溃点 | 库里状态 | 恢复动作 |
+| --- | --- | --- |
+| 写 intent 前 | 无记录 | 正常重做（没有副作用） |
+| intent → result 之间 | `STARTED` | 幂等工具重放（`recovery_replay` 留痕）；非幂等标 `UNKNOWN_RESULT` |
+| result 之后 | `OK` | 直接复用结果，绝不重执行 |
+| checkpoint 之后 | 完整 | 从快照继续跑剩下的步骤 |
+
+**表结构**
+
+```sql
+sessions(session_id PK, task_state_json, pending_json, slots_json, history_json, ...)
+runs(run_id PK, session_id, utterance, status, state, answer, error,
+     prompt_version, tool_schema_version, lease_owner, lease_expires_at, ...)
+events(event_id PK, run_id, seq, ts, type, payload_json, UNIQUE(run_id, seq))
+tool_calls(idem_key PK, run_id, call_id, tool, args_json, risk, idempotent,
+           status, result_json, started_at, finished_at)
+checkpoints(checkpoint_id PK, run_id, state_json, created_at)
+```
+
+几个刻意的选择：
+
+- **`idem_key` 当主键**：唯一性由数据库保证，而不是应用层「先查再写」（那中间有竞态）。
+- **`checkpoints` 只追加**：快照不可变，出问题能对比「第 3 个和第 7 个快照之间发生了什么」。
+- **`events` 从内存 sink 落库**（`StoreEventSink`）：trace 能被 SQL 查、能算指标，而不只是 jsonl 文件。
+- **不持久化**：模型内部状态、中间 token、网关连接。这些都可重建，存了反而是负债。
+
+**租约（lease）**：Run 运行时持有 `lease_owner + lease_expires_at`（默认 120s，每次 checkpoint 续约）。
+恢复必须先 `claim_run`：租约未过期说明可能有别的进程在跑，默认拒绝；`force=True` 是人工确认后的接管。
+
+**恢复路径**（`AgentRuntime.resume`）：
+
+1. 读 Run + Session（含待确认项）+ 最近 checkpoint；
+2. `WAITING_CONFIRMATION` 的 Run **继续等**，绝不自动执行；
+3. 抢租约；
+4. 处理在途调用：回到 `WAITING_TOOL`（状态机里唯一合法的「待执行」入口）→ 逐个重放/标记 → 回到 `THINKING`；
+5. 继续模型循环直到完成；事件 seq 接在 `max(seq)` 之后（否则撞唯一索引被静默丢弃）。
+
+**已知边界**：恢复是 at-least-once，不是 exactly-once —— 幂等工具靠键去重，非幂等操作在执行中崩溃只能承认「结果未知」并交人工。这条写进 README，不藏。
+
 ## 6. 端云协同（M8）
 
 | 场景 | 路由 | 理由 |
@@ -236,6 +290,5 @@ ToolSpec(
 
 ## 9. 路线图上的设计位
 
-- **M4 持久化**：`tasks / runs / events / tool_calls / checkpoints + sessions`；确认态要落库（目前 `Session.pending` 在内存，杀进程会丢）；`tool_calls.idempotency_key` 唯一索引兼作结果日志，执行顺序 `intent → execute → result → checkpoint`。
 
 - **M5 评测**：YAML 场景（初始车况、多轮输入、期望终态、禁止工具、必须包含文本）+ 失败分类（`WRONG_TOOL`/`WRONG_ARGS`/`UNDER_BLOCK`/`RECOVERY_DUP`/...）；`rule` 字段直接支持「策略误拦/漏拦」统计。

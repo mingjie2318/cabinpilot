@@ -4,7 +4,7 @@
 
 这不是「接个大模型 API 的聊天机器人」，重点在 Runtime：**状态机、工具 Schema 与安全门控、幂等与断点恢复、端云路由、评测闭环**。
 
-当前进度：**M3（真实车控边界：C++17 网关 + Unix Socket + 故障注入）**。路线图见 [ARCHITECTURE.md](ARCHITECTURE.md)。
+当前进度：**M4（SQLite 持久化 + 幂等 journal + kill -9 断点恢复）**。路线图见 [ARCHITECTURE.md](ARCHITECTURE.md)。
 
 ---
 
@@ -35,10 +35,11 @@ LLM ──提议 ToolCall──▶ Schema 校验 ──▶ Policy（代码）─
 
 ```bash
 make setup                 # uv 创建 .venv（Python 3.11）并安装依赖
-make test                  # 92 个单测（含 12 个跑真实 C++ 网关进程的协议/故障/端到端测试）
+make test                  # 108 个单测（含真实 C++ 网关进程 / 真 SIGKILL 恢复）
 make demo                  # 10 轮演示：多轮继承 + 确认 + 行驶门控（进程内 mock 车控）
 make gateway               # 编译 C++ 网关（零第三方依赖，离线可编）
 make gateway-demo          # 同一套 10 轮演示，但车控走真实进程边界
+make recover               # 断点恢复演示：两种崩溃时机 + 网关侧副作用计数
 
 make run Q="把空调调到24度"  # 单轮
 ```
@@ -84,6 +85,39 @@ CLI / (M6) Web HMI ── SSE
 └───────────────────────────────────────────────────────┘
 ```
 
+## 持久化与断点恢复（M4）
+
+杀进程、断电、被系统回收 —— 车机上必然发生。所以「副作用」和「状态」必须在同一个事务边界里。
+
+```
+写 intent(idem_key) ──▶ 执行 ──▶ 写 result ──▶ checkpoint ──▶ 下一步
+      │                                │
+      └── 崩在这两步之间：重启后按 idem_key 判断该不该重放 ┘
+```
+
+- **幂等闸门是主键**：`tool_calls.idem_key = sha256(run_id|tool|args)`。重复写入直接被唯一索引挡掉，不靠应用层判断。
+- **恢复策略分工具**：幂等工具（我们的车控都是 set 语义）安全重放；非幂等工具（支付/下单）标 `UNKNOWN_RESULT` 交人工，绝不猜。
+- **待确认态落库**：`WAITING_CONFIRMATION` 的 Run 重启后仍然等人，**不会自动执行**；被下一轮确认后，原 Run 会被正常关闭，不留僵尸。
+- **租约防双跑**：`claim_run` 默认拒绝接管租约未过期的 Run（两个进程同时恢复同一个 Run 是灾难）；`--force` 供人工确认后接管。
+- **事件流接续**：恢复后的事件 seq 从 `max(seq)+1` 开始写，不会被 `UNIQUE(run_id,seq)` 静默吞掉（这个 bug 是被恢复测试逼出来的）。
+
+`make recover` 实测两种崩溃时机，用真实 C++ 网关的审计日志计数证明「逻辑执行 2 次 = 物理执行 2 次」：
+
+```
+场景 after-result: run.status=RUNNING state=EXECUTING
+  tool_calls: set_ac_temperature status=OK      in_flight=False
+  → 恢复：COMPLETED「主驾已调到 24°C、风量 2 档。」
+场景 after-intent:  tool_calls: set_fan_speed  status=STARTED in_flight=True
+  → 恢复：重放 set_fan → COMPLETED（事件里有 recovery_replay 留痕）
+网关侧实际执行：set_ac 2 次 / set_fan 2 次（每场景各 1 次，无重复副作用）
+```
+
+```bash
+make recover                             # 一键演示
+python -m cabinpilot.cli --runs          # 看最近的 Run（ORPHAN 列 = 可恢复）
+python -m cabinpilot.cli --resume-latest # 恢复最新僵尸 Run
+```
+
 ## C++ 车控网关（M3）
 
 网关是「Agent 的最后一公里」：真实车控不是 REST API，而是状态化、实时、安全关键的信号系统。
@@ -123,13 +157,16 @@ src/cabinpilot/
   app.py            依赖装配（显式工厂，无 DI 框架）
   cli.py            命令行入口
   runtime/          state / budget / events / loop / prompts / context / tokens / artifacts / session
+                    store（SQLite）/ checkpoint（快照 + 幂等键）
   tools/            schemas / registry / policy / vehicle（10 个工具）
   llm/              base（协议）/ mock
   gateway/          base（协议）/ mock（进程内）/ client（Unix Socket）
 gateway/            Makefile + src/main.cpp + src/json_mini.h（C++17，零依赖）
 scripts/            demo-gateway.sh（起网关 → 跑同一套演示 → 收尾）
 config/             默认配置 + mock 演示脚本
-tests/              92 个单测：状态机、预算、Schema、策略、会话/确认、网关协议/故障、上下文、artifact、端到端 loop
+tests/              108 个单测：状态机、预算、Schema、策略、会话/确认、网关协议/故障、
+                    存储/幂等/租约、真 SIGKILL 恢复、上下文压缩、artifact、端到端 loop
+data/               SQLite（gitignore）：sessions/runs/events/tool_calls/checkpoints
 ```
 
 ## 路线图
@@ -140,7 +177,7 @@ tests/              92 个单测：状态机、预算、Schema、策略、会话
 | M1 | 上下文分层/压缩 + artifact 外置 + trace 增强 | ✅ |
 | M2 | Session 跨轮 + 10 个工具 + L0–L3 策略门控 + 二次确认 | ✅ |
 | M3 | C++17 车控网关（Unix Socket、零依赖 JSON、故障注入） | ✅ |
-| M4 | SQLite + 幂等键 + `kill -9` 断点恢复 | 待做 |
+| M4 | SQLite + 幂等 journal + `kill -9` 断点恢复 | ✅ |
 | M5 | 20 条场景评测 + 失败分类 → `make eval` | 待做 |
 | M6 | Web HMI（车况卡片 + Trace 面板）+ 演示视频 | 待做 |
 | M7 | 50 条场景 + 对抗/注入 + 迭代 | 待做 |
@@ -151,7 +188,9 @@ tests/              92 个单测：状态机、预算、Schema、策略、会话
 
 - **网关是车控模拟器，不是真实 CAN/SOA**：没有 CAN 帧、没有 ISO 26262 功能安全、没有 MCU 实时性；它的价值是「同样的状态/校验/故障语义」。
 - `preset` 是调试口子（`--no-preset` 可关），真实网关不会有。
-- **Session 只在内存**：「已确认/待确认」与历史杀进程就丢；跨重启恢复是 M4。
+- **恢复是 at-least-once**：幂等工具靠 `idem_key` 去重；非幂等工具在「执行中崩溃」时只能标 `UNKNOWN_RESULT` 交人工，不假装 exactly-once。
+- **SQLite 单机**：没有多机共识；车机场景一台车一个库够用，云端多副本要换存储。
+- **会话历史整包存 JSON**：Demo 够用，量产要拆 messages 表 + 分页（否则长会话会拖慢恢复）。
 - **确认/取消是词表分类**（`classify_confirmation`），不是意图模型；保守策略是「拿不准就不算确认」。M8 可换小模型分类。
 - **多轮槽填充靠模型理解上下文**（「副驾也一样」）；mock 用 `inherit_tool` 规则模拟，**不代表真实模型能力**。
 - 上下文 memory / RAG 层接口留好了，但还没有内容源（M8/M9）；`answer_from_manual` 目前返回占位答案。
