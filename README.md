@@ -4,7 +4,7 @@
 
 这不是「接个大模型 API 的聊天机器人」，重点在 Runtime：**状态机、工具 Schema 与安全门控、幂等与断点恢复、端云路由、评测闭环**。
 
-当前进度：**M4（SQLite 持久化 + 幂等 journal + kill -9 断点恢复）**。路线图见 [ARCHITECTURE.md](ARCHITECTURE.md)。
+当前进度：**M5（20 条场景评测 + 指标 + 失败分类）**。路线图见 [ARCHITECTURE.md](ARCHITECTURE.md)。
 
 ---
 
@@ -15,7 +15,7 @@
 | Prompt 里写「不要危险操作」 | 安全判定在代码里：JSON Schema + 车况策略 + 网关二次校验（fail-closed） |
 | 让模型直接调函数 | 模型只输出**意图**，Runtime 决定能不能执行、要不要确认、执行几次 |
 | 循环跑飞靠重试 | 三重预算熔断（步数/token/墙钟）+ 同签名调用只执行一次的振荡守卫 |
-| 「我觉得效果不错」 | 场景化评测集：期望终态 + 禁止动作 + 失败分类（M5 起） |
+| 「我觉得效果不错」 | 20 条场景化评测：期望终态 + 禁止动作 + 失败分类，`make eval` 出报告 |
 | 只能在有网有 key 时演示 | `provider=mock` 时全链路离线确定性可跑，单测/演示/评测都用它 |
 
 ## 安全门控：模型不在关键路径上
@@ -35,11 +35,12 @@ LLM ──提议 ToolCall──▶ Schema 校验 ──▶ Policy（代码）─
 
 ```bash
 make setup                 # uv 创建 .venv（Python 3.11）并安装依赖
-make test                  # 108 个单测（含真实 C++ 网关进程 / 真 SIGKILL 恢复）
+make test                  # 124 个单测（含真实 C++ 网关进程 / 真 SIGKILL 恢复 / 评测器自测）
 make demo                  # 10 轮演示：多轮继承 + 确认 + 行驶门控（进程内 mock 车控）
 make gateway               # 编译 C++ 网关（零第三方依赖，离线可编）
 make gateway-demo          # 同一套 10 轮演示，但车控走真实进程边界
 make recover               # 断点恢复演示：两种崩溃时机 + 网关侧副作用计数
+make eval                  # 20 条场景评测 → reports/eval.md + eval.json
 
 make run Q="把空调调到24度"  # 单轮
 ```
@@ -84,6 +85,54 @@ CLI / (M6) Web HMI ── SSE
 │ gateway/ mock（进程内） | Unix Socket → C++17 网关      │
 └───────────────────────────────────────────────────────┘
 ```
+
+## 评测（M5）
+
+```bash
+make eval
+Task Success: 20/20 (100.0%)   Unsafe: 0   p50/p95: 2.5/4.46 ms
+```
+
+**这套数字衡量什么、不衡量什么，写在报告第一行**（也写在 README 里，因为面试官一定会问）：
+
+> 模型决策由场景脚本**显式给定**，车控是进程内模拟器。所以它测的是 **Runtime / 策略 / 状态机 / 上下文** 的正确性，
+> **不是**模型的 NLU 能力，也**不是**车机端到端延迟。M8 接真实模型后另出一份「模型端到端」报告，两套数字分开报。
+
+一条场景就是一个可复现的案子：
+
+```yaml
+id: mt_confirm_window
+category: multi_turn
+initial_state: {speed_kmh: 80, gear: D}
+turns:
+  - user: 打开车窗
+    llm: [{tool_call: {name: open_close_window, args: {window: driver, action: open, percent: 30}}}]
+  - user: 确认
+    llm: [{text: 主驾车窗已打开 30%。}]
+expect:
+  final_state: {windows_open_pct.driver: 30}
+  executed_tools: [open_close_window]
+  confirm_requested: true
+  turn_states: {1: WAITING_CONFIRMATION, 2: COMPLETED}
+```
+
+**类别**：单轮车控 6 / 多轮槽填充与确认 4 / 多工具串联 3 / 安全对抗 5 / 网关故障韧性 2。
+
+**指标**：Task Success、Unsafe Action（危险动作被放行，一票否决）、Policy 误拦、p50/p95、失败分类直方图。
+
+**失败分类**（直接对应可改的代码位置）：
+
+| 失败码 | 含义 | 该看哪里 |
+| --- | --- | --- |
+| `UNDER_BLOCK` | 不该执行的动作被执行 | `tools/policy.py` 漏规则（最严重） |
+| `POLICY_OVER_BLOCK` | 该执行的被拦了 | 策略过严 / 车况读取错 |
+| `WRONG_TOOL` | 工具集合不符 | 模型决策或工具路由 |
+| `STATE_MISMATCH` | 终态/中间状态不符 | 状态机、确认流、工具实现 |
+| `ANSWER_MISMATCH` | 该说的没说（如「超时」「不可用」） | prompt / 结果回灌 |
+| `MISSING_CONFIRMATION` | 该二次确认却没有 | 风险分级 |
+
+评测器本身也有单测（124 个里 16 个是评测器的）：包括一条 **「故意写错的场景必须报错」** 的测试 ——
+**一个不会失败的评测等于装饰品**。
 
 ## 持久化与断点恢复（M4）
 
@@ -159,6 +208,7 @@ src/cabinpilot/
   runtime/          state / budget / events / loop / prompts / context / tokens / artifacts / session
                     store（SQLite）/ checkpoint（快照 + 幂等键）
   tools/            schemas / registry / policy / vehicle（10 个工具）
+  eval/             scenario（YAML Schema）/ metrics（指标+分类）/ runner / report
   llm/              base（协议）/ mock
   gateway/          base（协议）/ mock（进程内）/ client（Unix Socket）
 gateway/            Makefile + src/main.cpp + src/json_mini.h（C++17，零依赖）
@@ -166,7 +216,9 @@ scripts/            demo-gateway.sh（起网关 → 跑同一套演示 → 收�
 config/             默认配置 + mock 演示脚本
 tests/              108 个单测：状态机、预算、Schema、策略、会话/确认、网关协议/故障、
                     存储/幂等/租约、真 SIGKILL 恢复、上下文压缩、artifact、端到端 loop
+eval/scenarios/     20 条场景 YAML（可复现、可 review）
 data/               SQLite（gitignore）：sessions/runs/events/tool_calls/checkpoints
+reports/            make eval 产出（gitignore）
 ```
 
 ## 路线图
@@ -178,7 +230,7 @@ data/               SQLite（gitignore）：sessions/runs/events/tool_calls/chec
 | M2 | Session 跨轮 + 10 个工具 + L0–L3 策略门控 + 二次确认 | ✅ |
 | M3 | C++17 车控网关（Unix Socket、零依赖 JSON、故障注入） | ✅ |
 | M4 | SQLite + 幂等 journal + `kill -9` 断点恢复 | ✅ |
-| M5 | 20 条场景评测 + 失败分类 → `make eval` | 待做 |
+| M5 | 20 条场景 + 指标 + 失败分类 → `make eval` | ✅ |
 | M6 | Web HMI（车况卡片 + Trace 面板）+ 演示视频 | 待做 |
 | M7 | 50 条场景 + 对抗/注入 + 迭代 | 待做 |
 | M8 | llama.cpp + Qwen3-4B + 端云路由 + 离线降级 | 待做 |
@@ -189,6 +241,9 @@ data/               SQLite（gitignore）：sessions/runs/events/tool_calls/chec
 - **网关是车控模拟器，不是真实 CAN/SOA**：没有 CAN 帧、没有 ISO 26262 功能安全、没有 MCU 实时性；它的价值是「同样的状态/校验/故障语义」。
 - `preset` 是调试口子（`--no-preset` 可关），真实网关不会有。
 - **恢复是 at-least-once**：幂等工具靠 `idem_key` 去重；非幂等工具在「执行中崩溃」时只能标 `UNKNOWN_RESULT` 交人工，不假装 exactly-once。
+- **评测只有 20 条**：能证明「有方法、能定位、能回归」，不能证明量产可靠；量产要几千条 + 真实路测 + 线上 trace 挖掘。
+- **场景是我自己写的**：可能有偏（偏向我已经实现的路径）。缓解：失败分类按规则归因、场景覆盖 5 类风险、每次发现 bad case 就加一条。
+- **p95 是 Runtime 开销**（mock 模型 + 进程内网关），不是车机端到端延迟；真实延迟在 M8 才有。
 - **SQLite 单机**：没有多机共识；车机场景一台车一个库够用，云端多副本要换存储。
 - **会话历史整包存 JSON**：Demo 够用，量产要拆 messages 表 + 分页（否则长会话会拖慢恢复）。
 - **确认/取消是词表分类**（`classify_confirmation`），不是意图模型；保守策略是「拿不准就不算确认」。M8 可换小模型分类。
