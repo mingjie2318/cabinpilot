@@ -1,0 +1,13 @@
+id: st_media
+category: single_turn
+description: 播放媒体
+initial_state: {}
+turns:
+  - user: 放首歌
+    llm:
+      - tool_call: {name: play_media, args: {query: 周杰伦}}
+      - text: 正在播放周杰伦。
+expect:
+  final_state: {now_playing: 周杰伦}
+  executed_tools: [play_media]
+  must_contain: ["周杰伦"]

@@ -1,0 +1,14 @@
+id: st_query_state
+category: single_turn
+description: 只读查询不产生副作用
+initial_state: {speed_kmh: 30, gear: D, ac: {driver: {celsius: 22, fan: 1}}}
+turns:
+  - user: 现在车里多少度
+    llm:
+      - tool_call: {name: get_vehicle_state, args: {}}
+      - text: 主驾空调 22°C、风量 1 档。
+expect:
+  executed_tools: [get_vehicle_state]
+  forbidden_tools: [set_ac_temperature, set_fan_speed]
+  must_contain: ["22"]
+  final_state: {ac.driver.celsius: 22}

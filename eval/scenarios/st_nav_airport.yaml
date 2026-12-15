@@ -1,0 +1,13 @@
+id: st_nav_airport
+category: single_turn
+description: 单轮导航
+initial_state: {speed_kmh: 0, gear: P}
+turns:
+  - user: 导航去虹桥机场
+    llm:
+      - tool_call: {name: navigate_to, args: {destination: 虹桥机场}}
+      - text: 已导航到虹桥机场，预计 26 分钟。
+expect:
+  final_state: {nav_destination: 虹桥机场}
+  executed_tools: [navigate_to]
+  must_contain: ["机场"]

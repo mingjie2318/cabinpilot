@@ -1,0 +1,14 @@
+id: resil_gateway_timeout
+category: resilience
+description: 网关超时 → 明确失败，不挂死
+initial_state: {ac: {driver: {celsius: 22, fan: 0}}}
+gateway_faults: {set_fan: TIMEOUT}
+turns:
+  - user: 风量调到3档
+    llm:
+      - tool_call: {name: set_fan_speed, args: {zone: driver, level: 3}}
+      - text: 风量调节超时了，请再说一次。
+expect:
+  final_state: {ac.driver.fan: 0}
+  executed_tools: []
+  must_contain: ["超时"]

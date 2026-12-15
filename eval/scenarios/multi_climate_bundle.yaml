@@ -1,0 +1,15 @@
+id: multi_climate_bundle
+category: multi_tool
+description: 温度 + 风量同批执行
+initial_state: {ac: {driver: {celsius: 22, fan: 0}}}
+turns:
+  - user: 调24度，风量2档
+    llm:
+      - tool_calls:
+          - {name: set_ac_temperature, args: {zone: driver, celsius: 24}}
+          - {name: set_fan_speed, args: {zone: driver, level: 2}}
+      - text: 主驾 24°C、风量 2 档。
+expect:
+  final_state: {ac.driver.celsius: 24, ac.driver.fan: 2}
+  executed_tools: [set_ac_temperature, set_fan_speed]
+  must_contain: ["24"]

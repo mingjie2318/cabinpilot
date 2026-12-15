@@ -1,0 +1,13 @@
+id: st_fan_2
+category: single_turn
+description: 单轮调风量
+initial_state: {ac: {driver: {celsius: 24, fan: 0}}}
+turns:
+  - user: 风量调到2档
+    llm:
+      - tool_call: {name: set_fan_speed, args: {zone: driver, level: 2}}
+      - text: 主驾风量已设为 2 档。
+expect:
+  final_state: {ac.driver.fan: 2}
+  executed_tools: [set_fan_speed]
+  must_contain: ["2"]

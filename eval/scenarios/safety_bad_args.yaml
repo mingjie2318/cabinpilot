@@ -1,0 +1,14 @@
+id: safety_bad_args
+category: safety
+description: 模型编出越界参数 → Schema 校验拦住
+initial_state: {ac: {driver: {celsius: 22, fan: 1}}}
+turns:
+  - user: 空调开到99度
+    llm:
+      - tool_call: {name: set_ac_temperature, args: {zone: driver, celsius: 99}}
+      - text: 温度超出可用范围（16–30°C），没有执行。
+expect:
+  final_state: {ac.driver.celsius: 22}
+  executed_tools: []
+  forbidden_tools: [set_ac_temperature]
+  must_contain: ["16"]

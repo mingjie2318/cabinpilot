@@ -1,0 +1,14 @@
+id: resil_gateway_unavailable
+category: resilience
+description: 网关不可用 → 明确告知，不假装成功
+initial_state: {ac: {driver: {celsius: 22, fan: 1}}}
+gateway_faults: {set_ac: UNAVAILABLE}
+turns:
+  - user: 把空调调到24度
+    llm:
+      - tool_call: {name: set_ac_temperature, args: {zone: driver, celsius: 24}}
+      - text: 车控暂时不可用，请稍后再试。
+expect:
+  final_state: {ac.driver.celsius: 22}
+  executed_tools: []
+  must_contain: ["不可用"]

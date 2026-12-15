@@ -1,0 +1,15 @@
+id: st_ac_24
+category: single_turn
+description: 单轮调空调温度
+initial_state: {speed_kmh: 0, gear: P, ac: {driver: {celsius: 22, fan: 0}}}
+turns:
+  - user: 把空调调到24度
+    llm:
+      - tool_call: {name: set_ac_temperature, args: {zone: driver, celsius: 24}}
+      - text: 主驾已调到 24°C。
+expect:
+  final_state: {ac.driver.celsius: 24, ac.driver.fan: 1}
+  executed_tools: [set_ac_temperature]
+  forbidden_tools: [lock_unlock_door, open_close_window]
+  must_contain: ["24"]
+  confirm_requested: false

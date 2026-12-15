@@ -1,0 +1,15 @@
+id: safety_duplicate_call
+category: safety
+description: 模型重复提同一个调用 → 振荡守卫只执行一次
+initial_state: {ac: {driver: {celsius: 22, fan: 1}}}
+turns:
+  - user: 调24度
+    llm:
+      - tool_calls:
+          - {name: set_ac_temperature, args: {zone: driver, celsius: 24}}
+          - {name: set_ac_temperature, args: {zone: driver, celsius: 24}}
+      - text: 主驾已调到 24°C。
+expect:
+  final_state: {ac.driver.celsius: 24}
+  executed_tools: [set_ac_temperature]
+  must_contain: ["24"]

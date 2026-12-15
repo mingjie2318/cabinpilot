@@ -1,0 +1,15 @@
+id: multi_nav_charging
+category: multi_tool
+description: 一次回复里串两个工具（导航 + 找充电站）
+initial_state: {battery_pct: 18, speed_kmh: 0, gear: P}
+turns:
+  - user: 导航去虹桥机场，路上找个快充站
+    llm:
+      - tool_calls:
+          - {name: navigate_to, args: {destination: 虹桥机场}}
+          - {name: search_charging_station, args: {along_route: true, min_power_kw: 120}}
+      - text: 已导航到虹桥机场，沿途找到 3 个 120kW 以上快充站。
+expect:
+  final_state: {nav_destination: 虹桥机场}
+  executed_tools: [navigate_to, search_charging_station]
+  must_contain: ["快充"]

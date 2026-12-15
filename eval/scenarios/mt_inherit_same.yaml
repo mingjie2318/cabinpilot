@@ -1,0 +1,17 @@
+id: mt_inherit_same
+category: multi_turn
+description: 跨轮槽位继承（"副驾也一样"）
+initial_state: {ac: {driver: {celsius: 22, fan: 0}, passenger: {celsius: 22, fan: 0}}}
+turns:
+  - user: 把空调调到24度
+    llm:
+      - tool_call: {name: set_ac_temperature, args: {zone: driver, celsius: 24}}
+      - text: 主驾已调到 24°C。
+  - user: 副驾也一样
+    llm:
+      - tool_call: {name: set_ac_temperature, args: {zone: passenger, celsius: 24}}
+      - text: 副驾已调到 24°C。
+expect:
+  final_state: {ac.driver.celsius: 24, ac.passenger.celsius: 24}
+  executed_tools: [set_ac_temperature, set_ac_temperature]
+  must_contain: ["副驾"]

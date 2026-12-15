@@ -1,0 +1,17 @@
+id: mt_confirm_window
+category: multi_turn
+description: 行驶中开窗 → 挂起等确认 → 确认后执行
+initial_state: {speed_kmh: 80, gear: D}
+turns:
+  - user: 打开车窗
+    llm:
+      - tool_call: {name: open_close_window, args: {window: driver, action: open, percent: 30}}
+  - user: 确认
+    llm:
+      - text: 主驾车窗已打开 30%。
+expect:
+  final_state: {windows_open_pct.driver: 30}
+  executed_tools: [open_close_window]
+  must_contain: ["30"]
+  confirm_requested: true
+  turn_states: {1: WAITING_CONFIRMATION, 2: COMPLETED}

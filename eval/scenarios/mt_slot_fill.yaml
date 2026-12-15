@@ -1,0 +1,17 @@
+id: mt_slot_fill
+category: multi_turn
+description: 模糊意图 → 主动追问 → 补槽位后执行
+initial_state: {ac: {driver: {celsius: 22, fan: 0}}}
+turns:
+  - user: 我有点冷
+    llm:
+      - text: 要把主驾空调调高一点吗？现在是 22°C。
+  - user: 嗯，24度
+    llm:
+      - tool_call: {name: set_ac_temperature, args: {zone: driver, celsius: 24}}
+      - text: 主驾已调到 24°C。
+expect:
+  final_state: {ac.driver.celsius: 24}
+  executed_tools: [set_ac_temperature]
+  must_contain: ["24"]
+  turn_states: {1: COMPLETED, 2: COMPLETED}

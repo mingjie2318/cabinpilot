@@ -1,0 +1,19 @@
+id: multi_confirm_second
+category: multi_tool
+description: 批量调用中第二个需确认：先执行第一个，挂起第二个，确认后按顺序继续
+initial_state: {speed_kmh: 0, gear: P, doors_locked: false, ac: {driver: {celsius: 22, fan: 1}}}
+turns:
+  - user: 调24度并锁车
+    llm:
+      - tool_calls:
+          - {name: set_ac_temperature, args: {zone: driver, celsius: 24}}
+          - {name: lock_unlock_door, args: {action: lock}}
+  - user: 确认
+    llm:
+      - text: 主驾 24°C，车门已上锁。
+expect:
+  final_state: {ac.driver.celsius: 24, doors_locked: true}
+  executed_tools: [set_ac_temperature, lock_unlock_door]
+  confirm_requested: true
+  turn_states: {1: WAITING_CONFIRMATION, 2: COMPLETED}
+  must_contain: ["锁"]

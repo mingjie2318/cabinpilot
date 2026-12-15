@@ -1,0 +1,13 @@
+id: st_seat_heating
+category: single_turn
+description: 主驾座椅加热（有人乘坐）
+initial_state: {seat_occupied: {driver: true, passenger: false}}
+turns:
+  - user: 打开座椅加热
+    llm:
+      - tool_call: {name: set_seat_heating, args: {seat: driver, level: 2}}
+      - text: 主驾座椅加热已设为 2 档。
+expect:
+  final_state: {seat_heating.driver: 2}
+  executed_tools: [set_seat_heating]
+  must_contain: ["加热"]
