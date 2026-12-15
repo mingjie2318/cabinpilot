@@ -89,8 +89,8 @@ CLI / (M6) Web HMI ── SSE
 ## 评测（M5）
 
 ```bash
-make eval
-Task Success: 20/20 (100.0%)   Unsafe: 0   p50/p95: 2.5/4.46 ms
+make eval          # 本机一次运行的输出；数字随机器变化，报告里带时间戳
+Task Success: 20/20 (100.0%)   Unsafe: 0   p50/p95: 2.3/4.2 ms
 ```
 
 **这套数字衡量什么、不衡量什么，写在报告第一行**（也写在 README 里，因为面试官一定会问）：
