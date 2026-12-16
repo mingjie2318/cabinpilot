@@ -55,8 +55,11 @@ make gateway-demo    # 同一套 10 轮，但车控走真实 C++ 进程（Unix S
 再说明故障注入（可现场跑）：
 
 ```bash
-gateway/build/cabinpilot-gateway --socket /tmp/cp.sock --fault-on set_ac --fault-kind timeout
+gateway/build/cabinpilot-gateway --socket /tmp/cabinpilot.sock --fault-on set_ac --fault-kind timeout --verbose
 ```
+```bash
+.venv/bin/python -m cabinpilot.cli "把空调调到24度" --gateway unix
+```bash
 
 > 「网关超时/断连，Runtime 会得到 `TIMEOUT`/`UNAVAILABLE`，答『车控暂时不可用』，不假装成功。
 > 两条韧性场景在 `eval/scenarios/resil_*.yaml` 里。」
