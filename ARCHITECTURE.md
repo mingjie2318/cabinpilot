@@ -343,9 +343,39 @@ expect:
 **已知偏差**：场景是作者自己写的，可能偏向已实现路径。缓解手段：按类别覆盖（单轮/多轮/多工具/安全/韧性）、
 失败按规则归因、把每个线上/演示发现的 bad case 补成场景（数据闭环的雏形）。
 
-## 10. 路线图上的设计位
 
-- **M6 HMI**：FastAPI + SSE 复用现有 `EventStream`（`SSESink` 只是第 N 个 sink），车况卡片订阅 `tool_result`，Trace 面板订阅全部事件 —— 不需要新协议。车辆状态需要 `get_state` 轮询或事件回推。
+## 10. HMI 与 SSE（M6 已实现）
+
+**不新造协议**：HMI 的实时性与回放都来自已有的 `EventStream`。
+
+```
+Runtime → EventStream ─┬─ JsonlSink      traces/*.jsonl
+                       ├─ StoreEventSink SQLite（可回放）
+                       ├─ ConsoleSink    CLI
+                       └─ EventBus sink  → SSE → 浏览器
+```
+
+**HTTP API**（薄壳，不含业务）
+
+| 端点 | 作用 |
+| --- | --- |
+| `POST /api/chat` | `{text, session_id?}` → 走完整 Runtime，返回 state/answer/pending/车况 |
+| `POST /api/preset` | 演示用设定车速/挡位（触发行驶中门控） |
+| `GET /api/state` | 车况快照 |
+| `GET /api/events/stream` | SSE：`event: <type>` + 完整 JSON 事件 |
+| `GET /api/runs` / `GET /api/runs/{id}/events` | 历史与回放（M4 的表直接读） |
+
+**确认走同一条路**：HMI 的「确认/取消」按钮就是把 `确认`/`取消` 当普通输入发回 `/api/chat`，
+由 `classify_confirmation` 判定 —— 不给 UI 开「直接执行」的后门。
+
+**并发与背压**：同一 `session_id` 一把 `asyncio.Lock`（同一会话不并发跑两个 Run）；
+每个 SSE 订阅者一个有界队列，满则丢事件（`put_nowait`），**慢客户端不会拖慢 Runtime**。
+
+**刻意不做**：鉴权、多 worker 共享总线、语音输入。理由写在 README 已知限制里 —— 单机演示够用，
+量产部署要换方案，但换的是传输层，不是 Runtime。
+
+## 11. 路线图上的设计位
+
 - **M7 扩展**：50 条场景 + Prompt 注入对抗（手册/工具结果里藏指令）+ 恢复类场景（`RECOVERY_DUP`）；每次 `make eval` 生成趋势对比。
 - **M8 端云**：`LLMClient` 加 openai-compatible / llama.cpp 两个实现；路由按「任务类型 + 网络 + 风险」决定；断网时核心车控走本地小模型或规则。这时的评测要**再加一套真实模型端到端指标**（TTFT、工具选择准确率、p95），与本节的 Runtime 指标分开报。
 - **M9 加分项**：RAG（手册问答，必须带引用）/ MCP server（暴露工具，安全与编排仍留在 Runtime）/ 语音链路（VAD + 流式 ASR + 打断，`voice/` 独立于 Runtime）。

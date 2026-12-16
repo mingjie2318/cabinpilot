@@ -4,7 +4,7 @@
 
 这不是「接个大模型 API 的聊天机器人」，重点在 Runtime：**状态机、工具 Schema 与安全门控、幂等与断点恢复、端云路由、评测闭环**。
 
-当前进度：**M5（20 条场景评测 + 指标 + 失败分类）**。路线图见 [ARCHITECTURE.md](ARCHITECTURE.md)。
+当前进度：**M6（Web HMI + SSE 实时 Trace）**，M0–M6 全部完成。路线图见 [ARCHITECTURE.md](ARCHITECTURE.md)，演示脚本见 [docs/DEMO.md](docs/DEMO.md)。
 
 ---
 
@@ -35,12 +35,13 @@ LLM ──提议 ToolCall──▶ Schema 校验 ──▶ Policy（代码）─
 
 ```bash
 make setup                 # uv 创建 .venv（Python 3.11）并安装依赖
-make test                  # 124 个单测（含真实 C++ 网关进程 / 真 SIGKILL 恢复 / 评测器自测）
+make test                  # 136 个单测（含真实 C++ 网关进程 / 真 SIGKILL 恢复 / 评测器自测 / API 冒烟）
 make demo                  # 10 轮演示：多轮继承 + 确认 + 行驶门控（进程内 mock 车控）
 make gateway               # 编译 C++ 网关（零第三方依赖，离线可编）
 make gateway-demo          # 同一套 10 轮演示，但车控走真实进程边界
 make recover               # 断点恢复演示：两种崩溃时机 + 网关侧副作用计数
 make eval                  # 20 条场景评测 → reports/eval.md + eval.json
+make serve                 # Web HMI：http://127.0.0.1:8000（车况卡片 + 对话 + 实时 Trace）
 
 make run Q="把空调调到24度"  # 单轮
 ```
@@ -85,6 +86,30 @@ CLI / (M6) Web HMI ── SSE
 │ gateway/ mock（进程内） | Unix Socket → C++17 网关      │
 └───────────────────────────────────────────────────────┘
 ```
+
+## Web HMI（M6）
+
+```bash
+make serve     # http://127.0.0.1:8000  —— 无构建、原生 JS、离线可用
+```
+
+三块屏：
+
+- **车况卡片**：车速/挡位/电量/空调/车窗/门锁/座椅/导航/媒体，随工具执行实时变化；带「停车 P 挡 / 行驶 80 km/h」模拟按钮
+- **对话**：用户气泡 / 助手气泡 / 工具执行徽章 / **确认卡片**（确认·取消直接走同一条 Runtime 路径）
+- **Trace 面板**：SSE 实时事件流 —— `context_built`（分层 token/dropped）、`model_responded`（工具/耗时/ctx）、`tool_call_planned` → `tool_result`（含 replayed）、`confirm_requested`（rule）、`state_changed`（状态机路径）
+
+实现上只做了一件事：**给 `EventStream` 加一个 `sink`**。
+
+```
+Runtime ──EventStream──┬─ JsonlSink     → traces/*.jsonl
+                       ├─ StoreEventSink→ SQLite（可 SQL 查询/回放）
+                       ├─ ConsoleSink   → CLI
+                       └─ EventBus sink → SSE → 浏览器 Trace 面板
+```
+
+HTTP 层**不做业务**：校验、策略、确认、恢复全在 Runtime；API 只是会话表 + 事件扇出 + 历史读取（`GET /api/runs/{id}/events` 直接吃 M4 的 events 表）。
+慢客户端在 `EventBus` 里被丢弃（`put_nowait` + 队列上限），绝不阻塞 Runtime。
 
 ## 评测（M5）
 
@@ -209,6 +234,9 @@ src/cabinpilot/
                     store（SQLite）/ checkpoint（快照 + 幂等键）
   tools/            schemas / registry / policy / vehicle（10 个工具）
   eval/             scenario（YAML Schema）/ metrics（指标+分类）/ runner / report
+  api/              bus（EventBus + SSE 帧）/ server（FastAPI：chat/state/preset/runs/SSE）
+web/index.html      HMI（无构建，原生 JS + CSS，离线可用）
+docs/DEMO.md        5 分钟演示脚本（点哪里、说什么、追问落点）
   llm/              base（协议）/ mock
   gateway/          base（协议）/ mock（进程内）/ client（Unix Socket）
 gateway/            Makefile + src/main.cpp + src/json_mini.h（C++17，零依赖）
@@ -231,7 +259,7 @@ reports/            make eval 产出（gitignore）
 | M3 | C++17 车控网关（Unix Socket、零依赖 JSON、故障注入） | ✅ |
 | M4 | SQLite + 幂等 journal + `kill -9` 断点恢复 | ✅ |
 | M5 | 20 条场景 + 指标 + 失败分类 → `make eval` | ✅ |
-| M6 | Web HMI（车况卡片 + Trace 面板）+ 演示视频 | 待做 |
+| M6 | Web HMI（车况卡片 + 确认卡片 + SSE Trace 面板） | ✅ |
 | M7 | 50 条场景 + 对抗/注入 + 迭代 | 待做 |
 | M8 | llama.cpp + Qwen3-4B + 端云路由 + 离线降级 | 待做 |
 | M9 | RAG 手册问答 / MCP server / 语音（按时间取舍） | 待做 |
@@ -241,6 +269,8 @@ reports/            make eval 产出（gitignore）
 - **网关是车控模拟器，不是真实 CAN/SOA**：没有 CAN 帧、没有 ISO 26262 功能安全、没有 MCU 实时性；它的价值是「同样的状态/校验/故障语义」。
 - `preset` 是调试口子（`--no-preset` 可关），真实网关不会有。
 - **恢复是 at-least-once**：幂等工具靠 `idem_key` 去重；非幂等工具在「执行中崩溃」时只能标 `UNKNOWN_RESULT` 交人工，不假装 exactly-once。
+- **HMI 单进程、无鉴权**：EventBus 在进程内存里，多 worker 要换 Redis/pub-sub；本机演示够用，不能直接暴露公网。
+- **语音还没接**：现在是文本输入（M9 才做 VAD/ASR/TTS + 打断）；HMI 里没有麦克风按钮，避免"看起来能说话其实不能"。
 - **评测只有 20 条**：能证明「有方法、能定位、能回归」，不能证明量产可靠；量产要几千条 + 真实路测 + 线上 trace 挖掘。
 - **场景是我自己写的**：可能有偏（偏向我已经实现的路径）。缓解：失败分类按规则归因、场景覆盖 5 类风险、每次发现 bad case 就加一条。
 - **p95 是 Runtime 开销**（mock 模型 + 进程内网关），不是车机端到端延迟；真实延迟在 M8 才有。
