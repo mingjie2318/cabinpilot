@@ -1,0 +1,392 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>CabinPilot · 车载语音 Agent</title>
+<style>
+  :root {
+    --bg: #0b0f14; --panel: #131a22; --panel-2: #1a232d; --line: #243040;
+    --text: #e6edf3; --muted: #8b9bb0; --accent: #4da3ff; --ok: #3fb950;
+    --warn: #d29922; --bad: #f85149; --mono: ui-monospace, SFMono-Regular, Menlo, monospace;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; background: var(--bg); color: var(--text);
+    font: 14px/1.5 -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", sans-serif;
+    height: 100vh; display: flex; flex-direction: column; overflow: hidden;
+  }
+  header {
+    display: flex; align-items: center; gap: 12px; padding: 10px 16px;
+    border-bottom: 1px solid var(--line); background: var(--panel); flex-wrap: wrap;
+  }
+  header h1 { font-size: 15px; margin: 0; letter-spacing: .3px; }
+  header .tag { font-size: 12px; color: var(--muted); }
+  .spacer { flex: 1; }
+  .pill {
+    font: 12px var(--mono); padding: 2px 8px; border-radius: 999px;
+    border: 1px solid var(--line); color: var(--muted);
+  }
+  .pill.live { color: var(--ok); border-color: #1f4d2b; }
+  .pill.dead { color: var(--bad); border-color: #5c2020; }
+  main {
+    flex: 1; display: grid; grid-template-columns: 260px 1fr 380px;
+    gap: 1px; background: var(--line); overflow: hidden;
+  }
+  section { background: var(--bg); display: flex; flex-direction: column; overflow: hidden; }
+  .panel-title {
+    padding: 8px 12px; font-size: 12px; letter-spacing: .5px; color: var(--muted);
+    text-transform: uppercase; border-bottom: 1px solid var(--line); background: var(--panel);
+  }
+  /* ---------- 车况卡片 ---------- */
+  #vehicle { padding: 12px; display: grid; gap: 10px; overflow-y: auto; }
+  .speed { display: flex; align-items: baseline; gap: 8px; }
+  .speed b { font-size: 34px; font-weight: 600; font-variant-numeric: tabular-nums; }
+  .speed span { color: var(--muted); font-size: 12px; }
+  .gear { display: flex; gap: 4px; }
+  .gear i {
+    font-style: normal; font: 12px var(--mono); padding: 2px 7px; border-radius: 4px;
+    border: 1px solid var(--line); color: var(--muted);
+  }
+  .gear i.on { background: var(--accent); color: #04101f; border-color: var(--accent); font-weight: 700; }
+  .kv { display: grid; grid-template-columns: 76px 1fr; gap: 6px 8px; align-items: center; }
+  .kv .k { color: var(--muted); font-size: 12px; }
+  .kv .v { font: 13px var(--mono); }
+  .bar { height: 6px; border-radius: 3px; background: var(--panel-2); overflow: hidden; }
+  .bar > div { height: 100%; background: var(--accent); }
+  .chips { display: flex; gap: 6px; flex-wrap: wrap; }
+  .chip {
+    font: 12px var(--mono); padding: 2px 8px; border-radius: 6px;
+    background: var(--panel-2); border: 1px solid var(--line); color: var(--text);
+  }
+  .chip.warn { color: var(--warn); border-color: #4a3a12; }
+  /* ---------- 对话 ---------- */
+  #chat { flex: 1; overflow-y: auto; padding: 14px; display: flex; flex-direction: column; gap: 10px; }
+  .msg { max-width: 86%; padding: 8px 12px; border-radius: 10px; white-space: pre-wrap; word-break: break-word; }
+  .msg.user { align-self: flex-end; background: #1b3a5c; border: 1px solid #24496e; }
+  .msg.bot { align-self: flex-start; background: var(--panel); border: 1px solid var(--line); }
+  .msg.system { align-self: center; font-size: 12px; color: var(--muted); background: transparent; }
+  .tools { margin-top: 6px; display: flex; gap: 6px; flex-wrap: wrap; }
+  .tool { font: 11px var(--mono); padding: 1px 6px; border-radius: 4px; background: #10241a; color: var(--ok); border: 1px solid #1f4d2b; }
+  .tool.bad { background: #2a1414; color: var(--bad); border-color: #5c2020; }
+  .confirm {
+    align-self: flex-start; max-width: 86%; padding: 10px 12px; border-radius: 10px;
+    background: #2a2412; border: 1px solid #5a4a18; display: grid; gap: 8px;
+  }
+  .confirm .ask { color: var(--warn); font-size: 13px; }
+  .confirm .args { font: 12px var(--mono); color: var(--muted); }
+  .confirm .row { display: flex; gap: 8px; }
+  #composer { display: flex; gap: 8px; padding: 10px 14px; border-top: 1px solid var(--line); background: var(--panel); }
+  #composer input {
+    flex: 1; background: var(--panel-2); border: 1px solid var(--line); color: var(--text);
+    padding: 9px 12px; border-radius: 8px; font-size: 14px; outline: none;
+  }
+  #composer input:focus { border-color: var(--accent); }
+  button {
+    background: var(--panel-2); border: 1px solid var(--line); color: var(--text);
+    padding: 7px 12px; border-radius: 8px; cursor: pointer; font-size: 13px;
+  }
+  button:hover { border-color: var(--accent); }
+  button.primary { background: var(--accent); color: #04101f; border-color: var(--accent); font-weight: 600; }
+  button.danger { background: #3a1c1c; border-color: #5c2020; color: #ffb4ae; }
+  #scenes { display: flex; gap: 6px; flex-wrap: wrap; padding: 8px 12px; border-bottom: 1px solid var(--line); background: var(--panel); }
+  #scenes button { padding: 5px 10px; font-size: 12px; }
+  /* ---------- Trace ---------- */
+  #statepath { padding: 8px 12px; font: 12px var(--mono); color: var(--muted); border-bottom: 1px solid var(--line); }
+  #trace { flex: 1; overflow-y: auto; padding: 6px 0; font: 12px/1.45 var(--mono); }
+  .ev { display: grid; grid-template-columns: 20px 1fr; gap: 4px; padding: 3px 12px; border-left: 2px solid transparent; }
+  .ev .t { color: var(--muted); }
+  .ev .p { color: var(--text); word-break: break-all; }
+  .ev.state { border-left-color: #2f4a6b; }
+  .ev.model { border-left-color: #3a5a8a; }
+  .ev.tool { border-left-color: var(--ok); }
+  .ev.bad { border-left-color: var(--bad); background: #1d1111; }
+  .ev.confirm { border-left-color: var(--warn); background: #1d1a10; }
+  .ev.ctx { opacity: .65; }
+  .ev.answer { border-left-color: var(--accent); }
+  .ev .icon { text-align: center; }
+</style>
+</head>
+<body>
+<header>
+  <h1>CabinPilot</h1>
+  <span class="tag">端侧优先的车载语音 Agent · Runtime 自己写</span>
+  <span class="spacer"></span>
+  <span class="pill" id="sessionPill">session —</span>
+  <span class="pill live" id="ssePill">SSE 连接中…</span>
+</header>
+<main>
+  <section>
+    <div class="panel-title">车况</div>
+    <div id="vehicle">加载中…</div>
+    <div class="panel-title">车况模拟</div>
+    <div style="padding:10px 12px;display:flex;gap:8px;flex-wrap:wrap">
+      <button onclick="preset({speed_kmh:0,gear:'P'})">停车 P 挡</button>
+      <button onclick="preset({speed_kmh:80,gear:'D'})">行驶 80 km/h</button>
+      <button class="danger" onclick="resetSession()">重置会话</button>
+    </div>
+  </section>
+
+  <section>
+    <div id="scenes"></div>
+    <div id="chat"></div>
+    <form id="composer">
+      <input id="input" placeholder="说一句话，例如：我有点冷" autocomplete="off" />
+      <button class="primary" type="submit">发送</button>
+    </form>
+  </section>
+
+  <section>
+    <div class="panel-title">Trace（实时事件流）</div>
+    <div id="statepath">状态机：—</div>
+    <div id="trace"></div>
+  </section>
+</main>
+
+<script>
+const $ = (id) => document.getElementById(id);
+let sessionId = null;
+let pendingCard = null;
+let lastState = [];
+
+// ---------------- 基础请求 ----------------
+async function api(path, body) {
+  const res = await fetch(path, {
+    method: body === undefined ? "GET" : "POST",
+    headers: body === undefined ? {} : { "Content-Type": "application/json" },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+  if (!res.ok) throw new Error(`${res.status} ${await res.text()}`);
+  return await res.json();
+}
+
+// ---------------- 车辆卡片 ----------------
+const ZONE = { driver: "主驾", passenger: "副驾", rear: "后排" };
+const WINDOW = { driver: "主驾", passenger: "副驾", rear_left: "左后", rear_right: "右后" };
+
+function renderVehicle(v) {
+  if (!v) return;
+  const ac = v.ac || {};
+  const seats = v.seat_heating || {};
+  const windows = v.windows_open_pct || {};
+  const gears = ["P", "R", "N", "D"]
+    .map((g) => `<i class="${v.gear === g ? "on" : ""}">${g}</i>`)
+    .join("");
+  const winChips = Object.entries(windows)
+    .map(([k, pct]) =>
+      `<span class="chip ${pct > 0 ? "warn" : ""}">${WINDOW[k] || k} ${pct}%</span>`
+    )
+    .join("");
+  $("vehicle").innerHTML = `
+    <div class="speed"><b>${Math.round(v.speed_kmh)}</b><span>km/h</span></div>
+    <div class="gear">${gears}</div>
+    <div class="kv">
+      <span class="k">电量</span>
+      <div class="bar"><div style="width:${Math.max(0, Math.min(100, v.battery_pct))}%"></div></div>
+      <span class="k"></span><span class="v">${Math.round(v.battery_pct)}%</span>
+      <span class="k">主驾空调</span><span class="v">${(ac.driver?.celsius ?? 0).toFixed(0)}°C · 风量 ${ac.driver?.fan ?? 0}</span>
+      <span class="k">副驾空调</span><span class="v">${(ac.passenger?.celsius ?? 0).toFixed(0)}°C · 风量 ${ac.passenger?.fan ?? 0}</span>
+      <span class="k">门锁</span><span class="v">${v.doors_locked ? "已上锁" : "未上锁"}</span>
+      <span class="k">座椅加热</span><span class="v">主驾 ${seats.driver ?? 0} · 副驾 ${seats.passenger ?? 0}</span>
+      <span class="k">导航</span><span class="v">${v.nav_destination ?? "—"}</span>
+      <span class="k">媒体</span><span class="v">${v.now_playing ?? "—"}</span>
+    </div>
+    <div class="chips">${winChips}</div>
+  `;
+}
+
+async function refreshState() {
+  try { renderVehicle((await api("/api/state")).vehicle); } catch (e) { console.warn(e); }
+}
+
+async function preset(fields) {
+  try {
+    const out = await api("/api/preset", fields);
+    renderVehicle(out.vehicle);
+    addSystem(`车况已设为 ${Math.round(out.vehicle.speed_kmh)} km/h · ${out.vehicle.gear} 挡`);
+  } catch (e) { addSystem("车况模拟失败：" + e.message); }
+}
+
+function resetSession() {
+  sessionId = null;
+  pendingCard = null;
+  lastState = [];
+  $("chat").innerHTML = "";
+  $("trace").innerHTML = "";
+  $("statepath").textContent = "状态机：—";
+  $("sessionPill").textContent = "session —";
+  addSystem("已开启新会话");
+}
+
+// ---------------- 对话 ----------------
+function bubble(cls, text) {
+  const el = document.createElement("div");
+  el.className = `msg ${cls}`;
+  el.textContent = text;
+  $("chat").appendChild(el);
+  $("chat").scrollTop = $("chat").scrollHeight;
+  return el;
+}
+function addSystem(text) { bubble("system", text); }
+
+function toolChips(node, results) {
+  if (!results || !results.length) return;
+  const row = document.createElement("div");
+  row.className = "tools";
+  for (const tr of results) {
+    const chip = document.createElement("span");
+    chip.className = "tool" + (tr.ok ? "" : " bad");
+    chip.textContent = tr.ok ? tr.tool : `${tr.tool} ✗${tr.code || tr.reason || ""}`;
+    row.appendChild(chip);
+  }
+  node.appendChild(row);
+}
+
+function showConfirm(pending) {
+  if (pendingCard) pendingCard.remove();
+  const el = document.createElement("div");
+  el.className = "confirm";
+  el.innerHTML = `
+    <div class="ask">❓ 需要确认（${pending.risk}）：${pending.reason}</div>
+    <div class="args">${pending.tool} ${JSON.stringify(pending.args)}</div>
+    <div class="row">
+      <button class="primary" data-act="确认">确认</button>
+      <button class="danger" data-act="取消">取消</button>
+    </div>`;
+  el.querySelectorAll("button").forEach((btn) =>
+    btn.addEventListener("click", () => send(btn.dataset.act))
+  );
+  $("chat").appendChild(el);
+  pendingCard = el;
+  $("chat").scrollTop = $("chat").scrollHeight;
+}
+
+async function send(text) {
+  if (!text.trim()) return;
+  if (pendingCard) { pendingCard.remove(); pendingCard = null; }
+  bubble("user", text);
+  $("input").value = "";
+  try {
+    const out = await api("/api/chat", { text, session_id: sessionId });
+    sessionId = out.session_id;
+    $("sessionPill").textContent = `session ${sessionId}`;
+    renderVehicle(out.vehicle);
+    if (out.answer) {
+      const node = bubble("bot", out.answer);
+      toolChips(node, out.tool_results);
+    } else if (out.pending) {
+      showConfirm(out.pending);
+    } else if (out.error) {
+      bubble("bot", "⚠ " + out.error);
+    }
+  } catch (e) {
+    bubble("bot", "⚠ 请求失败：" + e.message);
+  }
+}
+
+$("composer").addEventListener("submit", (e) => { e.preventDefault(); send($("input").value); });
+
+// ---------------- Trace（SSE） ----------------
+const EVENT_STYLE = {
+  run_started: ["▶", "state"], state_changed: ["·", "state"], context_built: ["▤", "ctx"],
+  model_responded: ["🧠", "model"], tool_call_planned: ["→", "tool"],
+  tool_result: ["←", "tool"], tool_rejected: ["✗", "bad"],
+  confirm_requested: ["❓", "confirm"], confirm_resolved: ["✅", "confirm"],
+  artifact_written: ["📦", "tool"], answer: ["💬", "answer"],
+  run_completed: ["✔", "state"], run_failed: ["✘", "bad"], budget_exceeded: ["⏱", "bad"],
+  recovery_started: ["♻", "state"], recovery_replay: ["↻", "tool"],
+  checkpoint_saved: ["💾", "ctx"],
+};
+
+function summarize(type, p) {
+  switch (type) {
+    case "state_changed": return `${p.from} → ${p.to}`;
+    case "context_built": return `ctx ${p.context_tokens}/${p.context_budget} tok` +
+      (p.dropped?.length ? `  dropped=[${p.dropped.join(",")}]` : "") +
+      (p.over_budget ? "  ⚠over_budget" : "");
+    case "model_responded": return `${p.model}  tools=[${(p.tool_calls || []).join(",")}]  ctx=${p.context_tokens}  ${p.latency_ms}ms`;
+    case "tool_call_planned": return `${p.tool} ${JSON.stringify(p.args)}`;
+    case "tool_result": return p.ok ? `${p.tool} ok` + (p.replayed ? " (replayed)" : "") : `${p.tool} ✗ ${p.code} ${p.reason || ""}`;
+    case "tool_rejected": return `${p.tool} ✗ ${p.code}${p.rule ? " rule=" + p.rule : ""} — ${p.reason || ""}`;
+    case "confirm_requested": return `${p.tool} ${JSON.stringify(p.args)} — ${p.reason} (${p.rule})`;
+    case "confirm_resolved": return `approved=${p.approved} ${p.tool || ""}`;
+    case "answer": return p.text;
+    case "run_started": return `"${p.utterance}"  prompt=${p.prompt_version}  schema=${p.tool_schema_version}`;
+    case "run_completed": return `steps=${p.steps} tokens=${p.tokens} elapsed=${p.elapsed_s}s`;
+    case "run_failed": return `${p.code}: ${p.reason}`;
+    default: return JSON.stringify(p).slice(0, 160);
+  }
+}
+
+function pushTrace(ev) {
+  const [icon, cls] = EVENT_STYLE[ev.type] || ["•", "ctx"];
+  const row = document.createElement("div");
+  row.className = `ev ${cls}`;
+  row.innerHTML = `<span class="icon">${icon}</span><span class="t"></span>`;
+  const t = row.querySelector(".t");
+  const head = document.createElement("div");
+  head.textContent = `${ev.type}`;
+  const body = document.createElement("div");
+  body.className = "p";
+  body.textContent = summarize(ev.type, ev.payload || {});
+  t.appendChild(head);
+  t.appendChild(body);
+  $("trace").appendChild(row);
+  $("trace").scrollTop = $("trace").scrollHeight;
+}
+
+function trackState(ev) {
+  if (ev.type === "state_changed") {
+    lastState = lastState.slice(-6).concat(ev.payload.to);
+    $("statepath").textContent = "状态机：" + lastState.join(" → ");
+  } else if (ev.type === "run_started") {
+    lastState = [];
+  }
+}
+
+function connectSSE() {
+  const es = new EventSource("/api/events/stream");
+  es.onopen = () => {
+    $("ssePill").className = "pill live";
+    $("ssePill").textContent = "SSE 已连接";
+  };
+  es.onerror = () => {
+    $("ssePill").className = "pill dead";
+    $("ssePill").textContent = "SSE 断开，重连中…";
+  };
+  // 默认 message 事件不用于业务（我们发的是具名事件），这里兜底
+  es.onmessage = (e) => {
+    try { const ev = JSON.parse(e.data); trackState(ev); pushTrace(ev); } catch (_) {}
+  };
+  for (const type of Object.keys(EVENT_STYLE)) {
+    es.addEventListener(type, (e) => {
+      try {
+        const ev = JSON.parse(e.data);
+        trackState(ev);
+        pushTrace(ev);
+      } catch (_) {}
+    });
+  }
+}
+
+// ---------------- 启动 ----------------
+async function boot() {
+  try {
+    const { buttons } = await api("/api/scenarios");
+    $("scenes").innerHTML = "";
+    for (const b of buttons) {
+      const btn = document.createElement("button");
+      btn.textContent = b.label;
+      if (b.primary) btn.className = "primary";
+      btn.addEventListener("click", () => send(b.text));
+      $("scenes").appendChild(btn);
+    }
+  } catch (e) { console.warn(e); }
+  await refreshState();
+  connectSSE();
+  addSystem("点场景按钮或直接输入。先说「我有点冷」，再点「行驶 80 km/h」试安全门控。");
+}
+boot();
+</script>
+</body>
+</html>
