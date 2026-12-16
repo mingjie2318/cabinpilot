@@ -65,6 +65,12 @@ async def test_gateway_sets_state():
     assert state.ac["driver"].fan == 1
 
 
+async def test_mock_gateway_snapshot_accepts_purpose():
+    gateway = MockGateway()
+    state = await gateway.snapshot(purpose="policy_check")
+    assert state.ac["driver"].celsius == 22
+
+
 async def test_gateway_rejects_out_of_range_as_second_line_of_defense():
     gateway = MockGateway()
     with pytest.raises(GatewayError) as exc:

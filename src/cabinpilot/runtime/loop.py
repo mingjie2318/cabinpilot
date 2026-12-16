@@ -464,7 +464,9 @@ class AgentRuntime:
                 )
                 continue
 
-            decision = self.policy.check(spec, args, await self.gateway.snapshot())
+            decision = self.policy.check(
+                spec, args, await self.gateway.snapshot(purpose="policy_check")
+            )
             if decision.rejected:
                 self._reject(
                     events, session, result, call, decision.reason, "POLICY_DENIED", decision.rule

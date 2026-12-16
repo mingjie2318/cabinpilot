@@ -68,7 +68,7 @@ async def _run_once(app: App, session: Session, utterance: str, quiet: bool) -> 
     run_id = f"r-{uuid.uuid4().hex[:8]}"
     stream = _make_stream(app, run_id, quiet)
     result = await app.runtime.run(utterance, session=session, stream=stream, run_id=run_id)
-    state = await app.gateway.snapshot()
+    state = await app.gateway.snapshot(purpose="cli_result")
     return {
         "run_id": run_id,
         "utterance": utterance,
@@ -207,7 +207,7 @@ async def _dispatch(app: App, args: argparse.Namespace) -> int:
             _print_turn(index, utterance, out)
 
     if args.demo and not args.json:
-        vehicle = (await app.gateway.snapshot()).to_dict()
+        vehicle = (await app.gateway.snapshot(purpose="cli_demo_final")).to_dict()
         print(
             "\n🚗 最终车况: "
             f"{vehicle['speed_kmh']:.0f} km/h / {vehicle['gear']} 挡 / "

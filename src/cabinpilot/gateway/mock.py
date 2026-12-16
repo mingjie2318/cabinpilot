@@ -41,7 +41,7 @@ class MockGateway:
             "manual_search": self._manual_search,
         }
 
-    async def snapshot(self) -> VehicleState:
+    async def snapshot(self, purpose: str = "snapshot") -> VehicleState:
         return self._state
 
     def preset(self, **overrides: Any) -> None:

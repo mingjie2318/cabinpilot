@@ -58,12 +58,19 @@ class UnixSocketGateway:
         self._reader = self._writer = None
 
     # ---- 协议 ----
-    async def _rpc(self, command: str, args: dict[str, Any]) -> dict[str, Any]:
+    async def _rpc(
+        self, command: str, args: dict[str, Any], *, purpose: str = "gateway"
+    ) -> dict[str, Any]:
         async with self._lock:
             reader, writer = await self._connect()
             self._call_id += 1
             call_id = f"c-{self._call_id}"
-            request = {"id": call_id, "cmd": command, "args": args}
+            request = {
+                "id": call_id,
+                "cmd": command,
+                "args": args,
+                "purpose": purpose,
+            }
             try:
                 writer.write((json.dumps(request, ensure_ascii=False) + "\n").encode("utf-8"))
                 await writer.drain()
@@ -97,15 +104,19 @@ class UnixSocketGateway:
 
     # ---- Gateway 协议 ----
     async def execute(self, command: str, args: dict[str, Any]) -> dict[str, Any]:
-        return await self._rpc(command, args)
+        return await self._rpc(command, args, purpose="tool_execute")
 
-    async def snapshot(self) -> VehicleState:
-        data = await self._rpc("get_state", {})
+    async def snapshot(self, purpose: str = "snapshot") -> VehicleState:
+        data = await self._rpc("get_state", {}, purpose=purpose)
         return _to_vehicle_state(data)
 
     async def preset(self, **overrides: Any) -> None:
         """仅调试/演示：真实网关用 --no-preset 关掉这个口子。"""
-        await self._rpc("preset", {k: v.value if isinstance(v, Gear) else v for k, v in overrides.items()})
+        await self._rpc(
+            "preset",
+            {k: v.value if isinstance(v, Gear) else v for k, v in overrides.items()},
+            purpose="preset",
+        )
 
 
 def _error_code(raw: Any) -> GatewayErrorCode:

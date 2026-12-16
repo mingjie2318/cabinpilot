@@ -91,5 +91,5 @@ class Gateway(Protocol):
         """成功返回结构化 data；失败抛 GatewayError（fail-closed）。"""
         ...
 
-    async def snapshot(self) -> VehicleState:
+    async def snapshot(self, purpose: str = "snapshot") -> VehicleState:
         ...

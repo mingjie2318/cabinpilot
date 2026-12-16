@@ -348,10 +348,13 @@ std::string iso_now() {
   return buf;
 }
 
-void audit_log(const ServerConfig &cfg, const std::string &cmd, const Json &args, bool ok,
+void audit_log(const ServerConfig &cfg, const std::string &id, const std::string &purpose,
+               const std::string &cmd, const Json &args, bool ok,
                const VehicleState &state, const std::string &extra) {
   if (!cfg.verbose) return;
   Json line = Json::object({{"ts", Json(iso_now())},
+                            {"id", Json(id)},
+                            {"purpose", Json(purpose)},
                             {"cmd", Json(cmd)},
                             {"args", args},
                             {"ok", Json(ok)},
@@ -375,6 +378,7 @@ bool write_all(int fd, const std::string &payload) {
 bool process_line(const std::string &line, const ServerConfig &cfg, VehicleState &state,
                   std::mutex &mu, int fd) {
   std::string id;
+  std::string purpose = "gateway";
   Json response;
 
   try {
@@ -382,6 +386,9 @@ bool process_line(const std::string &line, const ServerConfig &cfg, VehicleState
     if (!request.is_object()) throw GatewayError{"INVALID_ARGS", "请求必须是 JSON object"};
     if (request.contains("id") && request.at("id").is_string()) {
       id = request.at("id").as_string();
+    }
+    if (request.contains("purpose") && request.at("purpose").is_string()) {
+      purpose = request.at("purpose").as_string();
     }
     const std::string cmd = require_string(request, "cmd");
     Json args = request.contains("args") ? request.at("args") : Json::object();
@@ -392,11 +399,11 @@ bool process_line(const std::string &line, const ServerConfig &cfg, VehicleState
 
     if (!cfg.fault_on.empty() && cmd == cfg.fault_on) {
       if (cfg.fault_kind == "disconnect") {
-        audit_log(cfg, cmd, args, false, state, "fault:disconnect");
+        audit_log(cfg, id, purpose, cmd, args, false, state, "fault:disconnect");
         return false;
       }
       if (cfg.fault_kind == "timeout") {
-        audit_log(cfg, cmd, args, false, state, "fault:timeout");
+        audit_log(cfg, id, purpose, cmd, args, false, state, "fault:timeout");
         std::this_thread::sleep_for(std::chrono::seconds(30));
         return false;
       }
@@ -413,7 +420,7 @@ bool process_line(const std::string &line, const ServerConfig &cfg, VehicleState
     {
       std::lock_guard<std::mutex> lock(mu);
       data = dispatch(cmd, args, state);
-      audit_log(cfg, cmd, args, true, state, "");
+      audit_log(cfg, id, purpose, cmd, args, true, state, "");
     }
     response = Json::object({{"id", Json(id)}, {"ok", Json(true)}, {"data", data}});
   } catch (const GatewayError &e) {
@@ -421,7 +428,7 @@ bool process_line(const std::string &line, const ServerConfig &cfg, VehicleState
                              {"ok", Json(false)},
                              {"code", Json(e.code)},
                              {"message", Json(e.message)}});
-    audit_log(cfg, "?", Json::object(), false, state, e.code);
+    audit_log(cfg, id, purpose, "?", Json::object(), false, state, e.code);
   } catch (const JsonError &e) {
     response = Json::object({{"id", Json(id)},
                              {"ok", Json(false)},

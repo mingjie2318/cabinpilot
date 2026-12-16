@@ -157,7 +157,7 @@ async def run_scenario(scenario: Scenario, *, context: ContextBuilder | None = N
         if result.error:
             observation.error = result.error
 
-    observation.final_state = (await gateway.snapshot()).to_dict()
+    observation.final_state = (await gateway.snapshot(purpose="eval_final")).to_dict()
     codes, details = classify(scenario, observation)
     return ScenarioResult(
         id=scenario.id,

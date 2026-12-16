@@ -27,7 +27,7 @@ from cabinpilot.tools.schemas import (
 
 # ---- handlers ------------------------------------------------------
 async def _get_vehicle_state(args: GetVehicleStateArgs, gateway: Gateway) -> dict[str, Any]:
-    state = await gateway.snapshot()
+    state = await gateway.snapshot(purpose="tool_get_vehicle_state")
     if args.fields:
         payload = state.to_dict()
         return {f: payload[f] for f in args.fields if f in payload}

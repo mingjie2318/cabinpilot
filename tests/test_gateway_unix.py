@@ -89,6 +89,25 @@ async def test_roundtrip_state_and_command(gateway_factory):
         await gateway.close()
 
 
+async def test_unix_audit_labels_snapshot_and_execute_purposes(gateway_factory):
+    socket, proc = gateway_factory("--verbose")
+    gateway = UnixSocketGateway(socket, timeout_s=2.0)
+    try:
+        await gateway.snapshot(purpose="policy_check")
+        await gateway.execute("set_ac", {"zone": "driver", "celsius": 24})
+        await gateway.snapshot(purpose="cli_result")
+    finally:
+        await gateway.close()
+        proc.terminate()
+        _, stderr = proc.communicate(timeout=5)
+
+    lines = [json.loads(line) for line in stderr.decode("utf-8").splitlines() if line.strip()]
+    purposes = {(line["purpose"], line["cmd"]) for line in lines}
+    assert ("policy_check", "get_state") in purposes
+    assert ("tool_execute", "set_ac") in purposes
+    assert ("cli_result", "get_state") in purposes
+
+
 async def test_utf8_roundtrip(gateway_factory):
     """协议必须是 UTF-8 安全的：中文参数与中文响应都不能坏。"""
     socket, _ = gateway_factory()
