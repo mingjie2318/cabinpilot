@@ -40,5 +40,8 @@ gateway-demo: gateway ## 用 C++ 网关跑同一套 10 轮演示
 recover: gateway ## 断点恢复演示：两种崩溃时机 + 网关侧副作用计数
 	@bash scripts/demo-recover.sh
 
+serve: ## 启动 HMI（FastAPI + SSE）：make serve → http://127.0.0.1:8000
+	@$(PY) -m cabinpilot.api.server
+
 clean:
 	@rm -rf .venv traces artifacts data .pytest_cache **/__pycache__

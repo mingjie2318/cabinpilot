@@ -50,6 +50,11 @@ class MockConfig(BaseModel):
     script: Path = Path("config/mock/demo.yaml")
 
 
+class ServerConfig(BaseModel):
+    host: str = "127.0.0.1"
+    port: int = 8000
+
+
 class StorageConfig(BaseModel):
     enabled: bool = True
     path: Path = Path("data/cabinpilot.db")
@@ -63,6 +68,7 @@ class Config(BaseModel):
     trace: TraceConfig = Field(default_factory=TraceConfig)
     mock: MockConfig = Field(default_factory=MockConfig)
     storage: StorageConfig = Field(default_factory=StorageConfig)
+    server: ServerConfig = Field(default_factory=ServerConfig)
 
     @classmethod
     def load(cls, path: Path | str | None = None) -> Config:

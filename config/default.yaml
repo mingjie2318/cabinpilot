@@ -33,6 +33,10 @@ trace:
 mock:
   script: config/mock/demo.yaml
 
+server:
+  host: 127.0.0.1
+  port: 8000
+
 storage:
   enabled: true
   path: data/cabinpilot.db   # SQLite（WAL）：Session/Run/Event/ToolCall/Checkpoint
