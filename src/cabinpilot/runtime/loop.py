@@ -41,6 +41,13 @@ from cabinpilot.tools.policy import Policy
 from cabinpilot.tools.registry import ToolError, ToolNotFound, ToolRegistry
 
 
+class SimulatedCrash(RuntimeError):
+    """测试/评测用：用异常模拟「进程在这里被 kill -9」，不真的杀进程。
+
+    语义与 SIGKILL 一致：此处之后的代码（含任何内存清理/落库）都不会执行。
+    """
+
+
 @dataclass
 class RunResult:
     run_id: str
@@ -75,6 +82,7 @@ class AgentRuntime:
         store: Store | None = None,
         lease_ttl_s: float = 120.0,
         crash_plan: tuple[str, int] | None = None,
+        crash_raises: bool = False,
     ) -> None:
         self.llm = llm
         self.tools = tools
@@ -90,6 +98,7 @@ class AgentRuntime:
         self.lease_ttl_s = lease_ttl_s
         # 演示/测试用：在指定时机 kill -9 自己，验证恢复路径（mode, 第 N 个工具之后）
         self.crash_plan = crash_plan
+        self.crash_raises = crash_raises
         self._tools_executed = 0
 
     # ------------------------------------------------------------------ run
@@ -174,6 +183,9 @@ class AgentRuntime:
                     run_id, "FAILED", state=str(result.state), error=result.error
                 )
             return self._finish(result, tracker)
+        except SimulatedCrash:
+            # 模拟硬崩溃：必须穿透兜底，否则「兜底」会把崩溃也变成一条 FAILED 记录
+            raise
         except Exception as exc:  # noqa: BLE001 —— Runtime 必须兜底，不能让进程崩
             result.error = f"{type(exc).__name__}: {exc}"
             result.state = self._fail(sm, events, reason=result.error, code="INTERNAL_ERROR")
@@ -207,6 +219,10 @@ class AgentRuntime:
         events = stream or EventStream(run_id, [NullSink()])
         events.add_sink(StoreEventSink(self.store))
         events.ensure_min_seq(self.store.max_event_seq(run_id))
+
+        if run["status"] in ("COMPLETED", "CANCELLED"):
+            # 已结束的 Run 不能再被恢复：重复恢复 = 重复副作用
+            raise RuntimeError(f"Run 已结束（{run['status']}），拒绝重复恢复: {run_id}")
 
         if run["status"] == "WAITING_CONFIRMATION" or session.has_pending:
             events.emit(
@@ -262,6 +278,8 @@ class AgentRuntime:
             result.state = self._fail(sm, events, reason=str(exc), code="BUDGET_EXCEEDED")
             self.store.finish_run(run_id, "FAILED", state=str(result.state), error=result.error)
             return self._finish(result, tracker)
+        except SimulatedCrash:
+            raise
         except Exception as exc:  # noqa: BLE001
             result.error = f"{type(exc).__name__}: {exc}"
             result.state = self._fail(sm, events, reason=result.error, code="INTERNAL_ERROR")
@@ -473,7 +491,10 @@ class AgentRuntime:
                 )
                 continue
 
-            if decision.need_confirm and not already_confirmed:
+            # already_confirmed 只覆盖「用户刚刚确认的那一个调用」（index == 0），
+            # 同一批里剩余的调用必须各自重新请求确认。
+            confirmed_now = already_confirmed and index == 0
+            if decision.need_confirm and not confirmed_now:
                 session.begin_pending(
                     PendingConfirmation(
                         call_id=call.id,
@@ -632,9 +653,10 @@ class AgentRuntime:
         plan_mode, n = self.crash_plan
         return plan_mode == mode and self._tools_executed == n
 
-    @staticmethod
-    def _crash(mode: str) -> None:
+    def _crash(self, mode: str) -> None:
         """模拟 kill -9：不 flush、不执行任何清理，验证「只靠已提交事务恢复」。"""
+        if self.crash_raises:
+            raise SimulatedCrash(mode)
         signal.raise_signal(signal.SIGKILL)
 
     def _respond(
