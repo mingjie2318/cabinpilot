@@ -187,3 +187,28 @@ def test_resume_refuses_when_lease_is_alive(tmp_path: Path):
         asyncio.run(runtime.resume("r-1"))
     other.close()
     store.close()
+
+
+async def test_resume_refuses_completed_run(tmp_path: Path):
+    """已结束的 Run 再次恢复 = 重复副作用，必须拒绝。"""
+    from cabinpilot.runtime.session import Session
+
+    db = tmp_path / "done.db"
+    store = Store(db)
+    runtime = AgentRuntime(
+        llm=ScriptedLLM([ModelResponse(text="好了。")]),
+        tools=build_registry(),
+        gateway=MockGateway(),
+        store=store,
+    )
+    session = Session.new()
+    store.save_session(session)
+
+    result = await runtime.run(
+        "你好", session=session, stream=EventStream("r-1", [MemorySink()]), run_id="r-1"
+    )
+    assert result.state is RunState.COMPLETED
+
+    with pytest.raises(RuntimeError, match="已结束"):
+        await runtime.resume("r-1", force=True)
+    store.close()

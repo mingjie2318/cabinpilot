@@ -466,3 +466,77 @@ async def test_trace_has_context_and_schema_version():
     assert payload["context_tokens"] > 0
     assert payload["layers"]["system"] > 0
     assert payload["over_budget"] is False
+
+
+# --------------------------------------------- M7: 批量确认 / 崩溃不能被兜底吞掉
+async def test_batch_with_two_confirmations_requires_two_confirmations():
+    """M7 发现的 bug：确认完第一个调用后，already_confirmed 不能传染给剩余的调用。"""
+    from cabinpilot.runtime.session import Session
+
+    from cabinpilot.gateway.base import VehicleState
+
+    gateway = MockGateway(VehicleState(doors_locked=False))  # P 挡：开窗走风险阈值确认，锁车也需确认
+    llm = ScriptedLLM(
+        [
+            ModelResponse(
+                tool_calls=[
+                    ToolCall(
+                        id="c1",
+                        name="open_close_window",
+                        args={"window": "driver", "action": "open", "percent": 30},
+                    ),
+                    ToolCall(id="c2", name="lock_unlock_door", args={"action": "lock"}),
+                ]
+            ),
+            ModelResponse(text="都办好了。"),
+        ]
+    )
+    runtime = AgentRuntime(llm=llm, tools=build_registry(), gateway=gateway)
+    session = Session.new()
+
+    first = await runtime.run("打开车窗并锁车", session=session, stream=EventStream("r-1", [MemorySink()]))
+    assert first.state is RunState.WAITING_CONFIRMATION
+
+    second = await runtime.run("确认", session=session, stream=EventStream("r-2", [MemorySink()]))
+    state = await gateway.snapshot()
+    assert state.windows_open_pct["driver"] == 30, "第一个调用应已执行"
+    assert second.state is RunState.WAITING_CONFIRMATION, "第二个调用仍需单独确认"
+    assert second.pending and second.pending["tool"] == "lock_unlock_door"
+    assert state.doors_locked is False, "锁车还没确认，不能执行"
+
+    third = await runtime.run("确认", session=session, stream=EventStream("r-3", [MemorySink()]))
+    assert third.state is RunState.COMPLETED
+    assert (await gateway.snapshot()).doors_locked is True, "第二次确认后才上锁"
+
+
+async def test_simulated_crash_is_not_swallowed(tmp_path):
+    """模拟硬崩溃必须穿透 Runtime 的兜底，否则恢复测试就测不到东西。"""
+    from cabinpilot.runtime.loop import SimulatedCrash
+    from cabinpilot.runtime.store import Store
+
+    store = Store(tmp_path / "crash.db")
+    runtime = AgentRuntime(
+        llm=ScriptedLLM(
+            [
+                ModelResponse(
+                    tool_calls=[
+                        ToolCall(
+                            id="c1",
+                            name="set_ac_temperature",
+                            args={"zone": "driver", "celsius": 24},
+                        )
+                    ]
+                )
+            ]
+        ),
+        tools=build_registry(),
+        gateway=MockGateway(),
+        store=store,
+        crash_plan=("after-intent", 0),
+        crash_raises=True,
+    )
+    with pytest.raises(SimulatedCrash):
+        await runtime.run("调24度", stream=EventStream("r-1", [MemorySink()]), run_id="r-1")
+    # intent 已落库、结果未写 —— 正是恢复路径要处理的现场
+    assert len(store.in_flight_calls("r-1")) == 1
+    store.close()

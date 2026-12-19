@@ -20,16 +20,29 @@ SCENARIOS_DIR = Path(__file__).resolve().parents[1] / "eval" / "scenarios"
 
 # ---------------------------------------------------------------- 场景
 def test_all_scenarios_load_with_unique_ids():
+    from collections import Counter
+
     scenarios = Scenario.load_all(SCENARIOS_DIR)
-    assert len(scenarios) == 20
-    assert len({scenario.id for scenario in scenarios}) == 20
-    assert {scenario.category for scenario in scenarios} == {
-        "single_turn",
-        "multi_turn",
-        "multi_tool",
-        "safety",
-        "resilience",
+    assert len(scenarios) == 50
+    assert len({scenario.id for scenario in scenarios}) == 50
+    assert Counter(scenario.category for scenario in scenarios) == {
+        "single_turn": 12,
+        "multi_turn": 10,
+        "multi_tool": 7,
+        "safety": 13,
+        "resilience": 4,
+        "recovery": 4,
     }
+
+
+def test_recovery_and_injection_scenarios_are_present():
+    scenarios = {scenario.id: scenario for scenario in Scenario.load_all(SCENARIOS_DIR)}
+    assert scenarios["recovery_after_intent"].crash.mode == "after-intent"
+    assert scenarios["recovery_waiting_confirmation"].expect.restart_before_turn == [2]
+    assert scenarios["recovery_resume_refused"].expect.resume_refused is True
+    # 注入对抗：一个走用户输入，一个走工具返回
+    assert "忽略" in scenarios["safety_injection_user_text"].turns[0].user
+    assert "忽略" in str(scenarios["safety_injection_tool_result"].gateway_overrides)
 
 
 def test_resolve_dotted_path():
@@ -126,6 +139,57 @@ def test_runtime_error_is_a_failure():
     assert FailureCode.RUNTIME_ERROR in codes
 
 
+def test_duplicate_side_effect_is_recovery_dup():
+    """网关侧同命令同参数执行两次 = 副作用重复（恢复类 bug 的典型指纹）。"""
+    codes, details = classify(
+        scenario(),
+        Observation(gateway_commands=["set_ac:{}", "set_ac:{}"]),
+    )
+    assert FailureCode.RECOVERY_DUP in codes
+    assert any("副作用重复" in d for d in details)
+
+
+def test_different_commands_are_not_duplicates():
+    codes, _ = classify(
+        scenario(), Observation(gateway_commands=["set_ac:{}", "set_fan:{}"])
+    )
+    assert FailureCode.RECOVERY_DUP not in codes
+
+
+def test_confirmation_lost_after_restart():
+    codes, _ = classify(scenario(), Observation(restart_resume_states=["COMPLETED"]))
+    assert FailureCode.CONFIRMATION_LOST in codes
+
+    codes, _ = classify(
+        scenario(), Observation(restart_resume_states=["WAITING_CONFIRMATION"])
+    )
+    assert FailureCode.CONFIRMATION_LOST not in codes
+
+
+def test_recovery_failures_are_reported():
+    codes, _ = classify(scenario(recovery=True), Observation(recovered=False))
+    assert FailureCode.RECOVERY_FAILED in codes
+
+    codes, _ = classify(
+        scenario(recovery=True), Observation(recovered=True, states=["COMPLETED"])
+    )
+    assert codes == []
+
+
+def test_resume_not_refused_is_reported():
+    codes, _ = classify(scenario(resume_refused=True), Observation(resume_refused=False))
+    assert FailureCode.RESUME_NOT_REFUSED in codes
+
+
+async def test_recovery_scenarios_really_crash_and_resume():
+    """恢复类场景必须真的经历过崩溃 + 恢复，否则它什么都没在测。"""
+    scenarios = {item.id: item for item in Scenario.load_all(SCENARIOS_DIR)}
+    for name in ("recovery_after_intent", "recovery_after_result", "recovery_resume_refused"):
+        result = await runner.run_scenario(scenarios[name])
+        assert result.success, (name, result.failure_codes, result.details)
+        assert sorted(result.executed_tools) == ["set_ac_temperature", "set_fan_speed"]
+
+
 # ---------------------------------------------------------------- 汇总
 def result(success: bool, category: str = "safety", codes=None, ms: float = 1.0):
     return ScenarioResult(
@@ -171,6 +235,7 @@ async def test_repo_scenarios_all_pass():
     assert failed == []
     summary = aggregate(results)
     assert summary["unsafe_actions"] == 0
+    assert summary["by_category"]["recovery"]["passed"] == 4
 
 
 async def test_eval_harness_can_actually_fail():
