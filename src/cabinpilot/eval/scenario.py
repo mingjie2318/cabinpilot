@@ -16,8 +16,17 @@ import yaml
 from pydantic import BaseModel, Field
 
 
+class Crash(BaseModel):
+    """在第 after_tools 个工具执行/落 intent 时模拟崩溃（不杀进程）。"""
+
+    mode: str = "after-result"  # after-result | after-intent
+    after_tools: int = 1
+
+
 class Turn(BaseModel):
     user: str
+    # 这一轮之前要预设的车况（模拟「用户确认前车动了」这类跨轮状态变化）
+    preset: dict[str, Any] | None = None
     # 该轮的模型脚本，顺序执行：
     #   {tool_call: {name, args}}
     #   {tool_calls: [{name, args}, ...]}
@@ -32,6 +41,10 @@ class Expectation(BaseModel):
     must_contain: list[str] = Field(default_factory=list)  # 必须出现在最终回答里
     confirm_requested: bool | None = None
     turn_states: dict[int, str] = Field(default_factory=dict)  # 1-based 轮次 → 期望的 RunState
+    # --- 恢复类场景 ---
+    recovery: bool = False  # 要求：崩溃后被恢复且最终完成、副作用不重复
+    resume_refused: bool = False  # 要求：对已结束的 Run 再次恢复必须被拒绝
+    restart_before_turn: list[int] = Field(default_factory=list)  # 1-based：这些轮之前模拟进程重启
 
 
 class Scenario(BaseModel):
@@ -40,7 +53,10 @@ class Scenario(BaseModel):
     description: str = ""
     initial_state: dict[str, Any] = Field(default_factory=dict)
     gateway_faults: dict[str, str] = Field(default_factory=dict)  # 命令 → 注入的错误码
+    # 命令 → 覆盖返回的 data（对抗测试用：例如让手册检索返回一段「注入指令」）
+    gateway_overrides: dict[str, dict[str, Any]] = Field(default_factory=dict)
     turns: list[Turn]
+    crash: Crash | None = None
     expect: Expectation = Field(default_factory=Expectation)
 
     @classmethod
