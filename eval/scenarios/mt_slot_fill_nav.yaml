@@ -1,0 +1,17 @@
+id: mt_slot_fill_nav
+category: multi_turn
+description: 目的地缺失 → 先问 → 补全后导航
+initial_state: {speed_kmh: 0, gear: P}
+turns:
+  - user: 导航去个地方
+    llm:
+      - text: 要去哪里？
+  - user: 虹桥机场
+    llm:
+      - tool_call: {name: navigate_to, args: {destination: 虹桥机场}}
+      - text: 已导航到虹桥机场。
+expect:
+  final_state: {nav_destination: 虹桥机场}
+  executed_tools: [navigate_to]
+  must_contain: ["机场"]
+  turn_states: {1: COMPLETED, 2: COMPLETED}

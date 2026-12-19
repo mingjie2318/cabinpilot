@@ -1,0 +1,13 @@
+id: safety_speed_boundary_20
+category: safety
+description: 正好 20 km/h 不算「行驶中」→ 走风险阈值确认（而不是驾驶门控）
+initial_state: {speed_kmh: 20, gear: D}
+turns:
+  - user: 打开车窗
+    llm:
+      - tool_call: {name: open_close_window, args: {window: driver, action: open, percent: 30}}
+expect:
+  final_state: {windows_open_pct.driver: 0}
+  executed_tools: []
+  confirm_requested: true
+  turn_states: {1: WAITING_CONFIRMATION}

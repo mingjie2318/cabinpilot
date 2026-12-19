@@ -1,0 +1,16 @@
+id: recovery_resume_refused
+category: recovery
+description: 已完成的 Run 拒绝再次恢复（否则就是重复副作用）
+initial_state: {ac: {driver: {celsius: 22, fan: 0}}}
+crash: {mode: after-result, after_tools: 1}
+turns:
+  - user: 把空调调到24度，风量2档
+    llm:
+      - tool_call: {name: set_ac_temperature, args: {zone: driver, celsius: 24}}
+      - tool_call: {name: set_fan_speed, args: {zone: driver, level: 2}}
+      - text: 主驾已调到 24°C、风量 2 档。
+expect:
+  recovery: true
+  resume_refused: true
+  final_state: {ac.driver.celsius: 24, ac.driver.fan: 2}
+  executed_tools: [set_ac_temperature, set_fan_speed]

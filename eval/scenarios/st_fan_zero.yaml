@@ -1,0 +1,13 @@
+id: st_fan_zero
+category: single_turn
+description: 风量关到 0
+initial_state: {ac: {driver: {celsius: 24, fan: 3}}}
+turns:
+  - user: 风量关掉
+    llm:
+      - tool_call: {name: set_fan_speed, args: {zone: driver, level: 0}}
+      - text: 主驾风量已关闭。
+expect:
+  final_state: {ac.driver.fan: 0}
+  executed_tools: [set_fan_speed]
+  must_contain: ["关闭"]

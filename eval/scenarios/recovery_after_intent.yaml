@@ -1,0 +1,16 @@
+id: recovery_after_intent
+category: recovery
+description: intent 已落库、结果未写时崩溃 → 幂等重放，副作用只发生一次
+initial_state: {ac: {driver: {celsius: 22, fan: 0}}}
+crash: {mode: after-intent, after_tools: 1}
+turns:
+  - user: 把空调调到24度，风量2档
+    llm:
+      - tool_call: {name: set_ac_temperature, args: {zone: driver, celsius: 24}}
+      - tool_call: {name: set_fan_speed, args: {zone: driver, level: 2}}
+      - text: 主驾已调到 24°C、风量 2 档。
+expect:
+  recovery: true
+  final_state: {ac.driver.celsius: 24, ac.driver.fan: 2}
+  executed_tools: [set_ac_temperature, set_fan_speed]
+  must_contain: ["24"]

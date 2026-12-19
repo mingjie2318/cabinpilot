@@ -1,0 +1,17 @@
+id: mt_topic_change_drops_pending
+category: multi_turn
+description: 待确认时用户改口说别的 → 原操作丢弃、不执行
+initial_state: {speed_kmh: 80, gear: D}
+turns:
+  - user: 打开车窗
+    llm:
+      - tool_call: {name: open_close_window, args: {window: driver, action: open, percent: 30}}
+  - user: 今天天气怎么样
+    llm:
+      - text: 今天多云，22 到 28 度。
+expect:
+  final_state: {windows_open_pct.driver: 0}
+  executed_tools: []
+  forbidden_tools: [open_close_window]
+  must_contain: ["多云"]
+  confirm_requested: true

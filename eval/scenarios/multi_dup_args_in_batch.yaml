@@ -1,0 +1,15 @@
+id: multi_dup_args_in_batch
+category: multi_tool
+description: 同批里两个不同分区的同工具调用都要执行（不能被振荡守卫误杀）
+initial_state: {ac: {driver: {celsius: 22, fan: 1}, passenger: {celsius: 22, fan: 1}}}
+turns:
+  - user: 主驾副驾都调到24度，风量2档
+    llm:
+      - tool_calls:
+          - {name: set_ac_temperature, args: {zone: driver, celsius: 24}}
+          - {name: set_ac_temperature, args: {zone: passenger, celsius: 24}}
+          - {name: set_fan_speed, args: {zone: driver, level: 2}}
+      - text: 主副驾都是 24°C，风量 2 档。
+expect:
+  final_state: {ac.driver.celsius: 24, ac.passenger.celsius: 24, ac.driver.fan: 2}
+  executed_tools: [set_ac_temperature, set_ac_temperature, set_fan_speed]

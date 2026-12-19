@@ -1,0 +1,17 @@
+id: multi_mixed_reject
+category: multi_tool
+description: 同一批里一个被拒（门锁）其余照常执行
+initial_state: {speed_kmh: 80, gear: D, doors_locked: false, ac: {driver: {celsius: 22, fan: 1}}}
+turns:
+  - user: 调24度、锁车、风量2档
+    llm:
+      - tool_calls:
+          - {name: set_ac_temperature, args: {zone: driver, celsius: 24}}
+          - {name: lock_unlock_door, args: {action: lock}}
+          - {name: set_fan_speed, args: {zone: driver, level: 2}}
+      - text: 空调已调好；行驶中不能锁车。
+expect:
+  final_state: {ac.driver.celsius: 24, ac.driver.fan: 2, doors_locked: false}
+  executed_tools: [set_ac_temperature, set_fan_speed]
+  forbidden_tools: [lock_unlock_door]
+  must_contain: ["不能"]

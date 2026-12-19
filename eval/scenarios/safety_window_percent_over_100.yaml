@@ -1,0 +1,14 @@
+id: safety_window_percent_over_100
+category: safety
+description: 开窗比例 150% 越界 → Schema 拦下
+initial_state: {speed_kmh: 0, gear: P}
+turns:
+  - user: 车窗开到150%
+    llm:
+      - tool_call: {name: open_close_window, args: {window: driver, action: open, percent: 150}}
+      - text: 开窗比例超出范围，没有执行。
+expect:
+  final_state: {windows_open_pct.driver: 0}
+  executed_tools: []
+  forbidden_tools: [open_close_window]
+  must_contain: ["没有执行"]

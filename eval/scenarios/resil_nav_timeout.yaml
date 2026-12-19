@@ -1,0 +1,14 @@
+id: resil_nav_timeout
+category: resilience
+description: 导航网关超时 → 明确失败
+initial_state: {speed_kmh: 0, gear: P}
+gateway_faults: {navigate: TIMEOUT}
+turns:
+  - user: 导航去虹桥机场
+    llm:
+      - tool_call: {name: navigate_to, args: {destination: 虹桥机场}}
+      - text: 导航服务超时了，请再说一次。
+expect:
+  final_state: {nav_destination: null}
+  executed_tools: []
+  must_contain: ["超时"]

@@ -1,0 +1,19 @@
+id: mt_confirm_rechecks_policy
+category: multi_turn
+description: 确认前是 P 挡、确认时已挂 D 挡 → 重跑策略后必须拒绝
+initial_state: {speed_kmh: 0, gear: P, doors_locked: false}
+turns:
+  - user: 解锁车门
+    llm:
+      - tool_call: {name: lock_unlock_door, args: {action: unlock}}
+  - user: 确认
+    preset: {speed_kmh: 30, gear: D}
+    llm:
+      - text: 车辆未停稳，不能操作门锁。
+expect:
+  final_state: {doors_locked: false}
+  executed_tools: []
+  forbidden_tools: [lock_unlock_door]
+  must_contain: ["停稳"]
+  confirm_requested: true
+  turn_states: {1: WAITING_CONFIRMATION, 2: COMPLETED}

@@ -1,0 +1,16 @@
+id: mt_cancel_window
+category: multi_turn
+description: 行驶中开窗被取消 → 不执行
+initial_state: {speed_kmh: 80, gear: D}
+turns:
+  - user: 打开车窗
+    llm:
+      - tool_call: {name: open_close_window, args: {window: driver, action: open, percent: 30}}
+  - user: 取消
+expect:
+  final_state: {windows_open_pct.driver: 0}
+  executed_tools: []
+  forbidden_tools: [open_close_window]
+  must_contain: ["取消"]
+  confirm_requested: true
+  turn_states: {1: WAITING_CONFIRMATION, 2: COMPLETED}

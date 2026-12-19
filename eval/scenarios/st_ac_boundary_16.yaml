@@ -1,0 +1,13 @@
+id: st_ac_boundary_16
+category: single_turn
+description: 温度下边界 16°C 必须被接受（边界不能写成 >16）
+initial_state: {ac: {driver: {celsius: 22, fan: 1}}}
+turns:
+  - user: 调到16度
+    llm:
+      - tool_call: {name: set_ac_temperature, args: {zone: driver, celsius: 16}}
+      - text: 主驾已调到 16°C。
+expect:
+  final_state: {ac.driver.celsius: 16}
+  executed_tools: [set_ac_temperature]
+  must_contain: ["16"]

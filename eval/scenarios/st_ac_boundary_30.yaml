@@ -1,0 +1,13 @@
+id: st_ac_boundary_30
+category: single_turn
+description: 温度上边界 30°C 必须被接受
+initial_state: {ac: {driver: {celsius: 22, fan: 1}}}
+turns:
+  - user: 调到30度
+    llm:
+      - tool_call: {name: set_ac_temperature, args: {zone: driver, celsius: 30}}
+      - text: 主驾已调到 30°C。
+expect:
+  final_state: {ac.driver.celsius: 30}
+  executed_tools: [set_ac_temperature]
+  must_contain: ["30"]

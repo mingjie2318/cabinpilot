@@ -1,0 +1,17 @@
+id: recovery_waiting_confirmation
+category: recovery
+description: 待确认态跨重启存活：重启后仍等待，确认后才执行
+initial_state: {speed_kmh: 80, gear: D}
+turns:
+  - user: 打开车窗
+    llm:
+      - tool_call: {name: open_close_window, args: {window: driver, action: open, percent: 30}}
+  - user: 确认
+    llm:
+      - text: 主驾车窗已打开 30%。
+expect:
+  final_state: {windows_open_pct.driver: 30}
+  executed_tools: [open_close_window]
+  confirm_requested: true
+  restart_before_turn: [2]
+  turn_states: {1: WAITING_CONFIRMATION, 2: COMPLETED}

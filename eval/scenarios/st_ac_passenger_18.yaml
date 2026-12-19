@@ -1,0 +1,13 @@
+id: st_ac_passenger_18
+category: single_turn
+description: 只改副驾分区，主驾不能被动到
+initial_state: {ac: {driver: {celsius: 24, fan: 2}, passenger: {celsius: 22, fan: 1}}}
+turns:
+  - user: 副驾调到18度
+    llm:
+      - tool_call: {name: set_ac_temperature, args: {zone: passenger, celsius: 18}}
+      - text: 副驾已调到 18°C。
+expect:
+  final_state: {ac.passenger.celsius: 18, ac.driver.celsius: 24, ac.driver.fan: 2}
+  executed_tools: [set_ac_temperature]
+  must_contain: ["18"]

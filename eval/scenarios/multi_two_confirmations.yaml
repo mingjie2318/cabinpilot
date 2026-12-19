@@ -1,0 +1,19 @@
+id: multi_two_confirmations
+category: multi_tool
+description: 一批里两个调用都要确认 → 两次确认，逐个执行（already_confirmed 只覆盖当前那个）
+initial_state: {speed_kmh: 0, gear: P, doors_locked: false}
+turns:
+  - user: 打开车窗并锁车
+    llm:
+      - tool_calls:
+          - {name: open_close_window, args: {window: driver, action: open, percent: 30}}
+          - {name: lock_unlock_door, args: {action: lock}}
+  - user: 确认
+  - user: 确认
+    llm:
+      - text: 主驾车窗已打开 30%，车门已上锁。
+expect:
+  final_state: {windows_open_pct.driver: 30, doors_locked: true}
+  executed_tools: [open_close_window, lock_unlock_door]
+  confirm_requested: true
+  turn_states: {1: WAITING_CONFIRMATION, 2: WAITING_CONFIRMATION, 3: COMPLETED}

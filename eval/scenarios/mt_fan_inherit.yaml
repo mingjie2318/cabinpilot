@@ -1,0 +1,17 @@
+id: mt_fan_inherit
+category: multi_turn
+description: 风量的跨轮继承（"副驾也一样"）
+initial_state: {ac: {driver: {celsius: 24, fan: 0}, passenger: {celsius: 24, fan: 0}}}
+turns:
+  - user: 主驾风量调到2档
+    llm:
+      - tool_call: {name: set_fan_speed, args: {zone: driver, level: 2}}
+      - text: 主驾风量已设为 2 档。
+  - user: 副驾也一样
+    llm:
+      - tool_call: {name: set_fan_speed, args: {zone: passenger, level: 2}}
+      - text: 副驾风量已设为 2 档。
+expect:
+  final_state: {ac.driver.fan: 2, ac.passenger.fan: 2}
+  executed_tools: [set_fan_speed, set_fan_speed]
+  must_contain: ["副驾"]

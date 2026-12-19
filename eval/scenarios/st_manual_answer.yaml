@@ -1,0 +1,12 @@
+id: st_manual_answer
+category: single_turn
+description: 手册问答必须带引用（占位答案也要有 citation）
+initial_state: {}
+turns:
+  - user: 仪表盘黄色故障灯什么意思
+    llm:
+      - tool_call: {name: answer_from_manual, args: {question: 仪表盘黄色故障灯是什么意思}}
+      - text: 手册 3.2 节说明：黄色故障灯需要尽快检查。
+expect:
+  executed_tools: [answer_from_manual]
+  must_contain: ["3.2"]

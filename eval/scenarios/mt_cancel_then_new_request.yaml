@@ -1,0 +1,19 @@
+id: mt_cancel_then_new_request
+category: multi_turn
+description: 取消待确认后立刻提新需求 → 新需求正常执行
+initial_state: {speed_kmh: 80, gear: D, ac: {driver: {celsius: 22, fan: 1}}}
+turns:
+  - user: 打开车窗
+    llm:
+      - tool_call: {name: open_close_window, args: {window: driver, action: open, percent: 30}}
+  - user: 算了
+  - user: 把空调调到24度
+    llm:
+      - tool_call: {name: set_ac_temperature, args: {zone: driver, celsius: 24}}
+      - text: 主驾已调到 24°C。
+expect:
+  final_state: {windows_open_pct.driver: 0, ac.driver.celsius: 24}
+  executed_tools: [set_ac_temperature]
+  forbidden_tools: [open_close_window]
+  confirm_requested: true
+  turn_states: {1: WAITING_CONFIRMATION, 2: COMPLETED, 3: COMPLETED}

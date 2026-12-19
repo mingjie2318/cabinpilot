@@ -1,0 +1,13 @@
+id: st_charging_filter
+category: single_turn
+description: 充电站按功率过滤（200kW 以上只剩 1 个）
+initial_state: {battery_pct: 15}
+turns:
+  - user: 找200千瓦以上的快充站
+    llm:
+      - tool_call: {name: search_charging_station, args: {along_route: true, min_power_kw: 200}}
+      - text: 找到 1 个 200kW 以上的充电站。
+expect:
+  executed_tools: [search_charging_station]
+  forbidden_tools: [set_ac_temperature, navigate_to]
+  must_contain: ["1"]
