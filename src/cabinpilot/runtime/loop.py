@@ -354,6 +354,8 @@ class AgentRuntime:
             events.emit(EventType.CONTEXT_BUILT, **pack.trace_payload())
 
             response = await self._ask(pack)
+            for decision in _drain_route_decisions(self.llm):
+                events.emit(EventType.LLM_ROUTED, **decision.to_payload())
             prompt_tokens = max(response.usage.prompt_tokens, pack.tokens)
             tracker.record_usage(prompt_tokens, response.usage.completion_tokens)
             events.emit(
@@ -791,6 +793,12 @@ class AgentRuntime:
             )
         events.emit(EventType.RUN_FAILED, reason=reason, code=code)
         return sm.state
+
+
+def _drain_route_decisions(llm: Any) -> list[Any]:
+    """RouterLLM 把路由决策留在自己身上，Runtime 负责写进 trace（模型不该知道事件流）。"""
+    drain = getattr(llm, "drain_decisions", None)
+    return list(drain()) if callable(drain) else []
 
 
 def _signature(call: ToolCall) -> str:

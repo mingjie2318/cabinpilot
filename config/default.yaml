@@ -1,11 +1,26 @@
 # CabinPilot 默认配置。所有模块只读这一份，不在代码里写魔法数字。
 llm:
-  provider: mock          # mock | openai-compatible
+  provider: mock          # mock | openai | router（router = 云 + 端侧自动选择）
   model: mock-1
-  base_url: null          # provider=openai-compatible 时必填
+  base_url: null          # provider=openai / router 时填（如 https://api.deepseek.com/v1）
   api_key_env: DEEPSEEK_API_KEY
   temperature: 0.1
   max_tokens: 1024
+  timeout_s: 30
+
+# 端侧模型：provider=router 且 llm.base_url 不可用/离线时用它
+local:
+  enabled: false
+  provider: mock          # mock | openai（llama.cpp server: http://127.0.0.1:8080/v1）
+  base_url: http://127.0.0.1:8080/v1
+  model: qwen3-4b-instruct-q4_k_m
+  api_key_env: LOCAL_API_KEY
+  timeout_s: 20
+
+router:
+  complex_min_chars: 16   # 超过这个长度或含多步连接词 → 云端
+  offline_cooldown_s: 30  # 云端失败后的冷却期，期间直接走本地
+  probe_ttl_s: 15         # 在线探测缓存
 
 runtime:
   max_steps: 12           # 模型调用次数上限

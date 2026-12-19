@@ -21,6 +21,7 @@ class EventType(StrEnum):
     RUN_STARTED = "run_started"
     STATE_CHANGED = "state_changed"
     CONTEXT_BUILT = "context_built"
+    LLM_ROUTED = "llm_routed"
     MODEL_RESPONDED = "model_responded"
     TOOL_CALL_PLANNED = "tool_call_planned"
     TOOL_REJECTED = "tool_rejected"
@@ -91,6 +92,7 @@ class ConsoleSink:
         EventType.RUN_STARTED: "▶",
         EventType.STATE_CHANGED: "·",
         EventType.CONTEXT_BUILT: "▤",
+        EventType.LLM_ROUTED: "🧭",
         EventType.MODEL_RESPONDED: "🧠",
         EventType.TOOL_CALL_PLANNED: "→",
         EventType.TOOL_REJECTED: "✗",

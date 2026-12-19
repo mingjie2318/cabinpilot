@@ -13,6 +13,8 @@ from cabinpilot.gateway.client import UnixSocketGateway
 from cabinpilot.gateway.mock import MockGateway
 from cabinpilot.llm.base import LLMClient
 from cabinpilot.llm.mock import RuleLLM
+from cabinpilot.llm.openai_client import OpenAICompatLLM
+from cabinpilot.llm.router import NetworkProbe, RouterLLM, asyncio_probe
 from cabinpilot.runtime.budget import Budget
 from cabinpilot.runtime.context import ContextBuilder
 from cabinpilot.runtime.loop import AgentRuntime
@@ -37,12 +39,54 @@ class App:
             self.store.close()
 
 
+def build_cloud_llm(config: Config) -> OpenAICompatLLM | None:
+    if not config.llm.base_url:
+        return None
+    return OpenAICompatLLM(
+        base_url=str(config.llm.base_url),
+        model=config.llm.model,
+        api_key_env=config.llm.api_key_env,
+        timeout_s=config.llm.timeout_s,
+        temperature=config.llm.temperature,
+        max_tokens=config.llm.max_tokens,
+    )
+
+
+def build_local_llm(config: Config) -> LLMClient:
+    """端侧：mock 规则兜底，或真正的 llama.cpp server（OpenAI-compatible）。"""
+    if config.local.provider == "mock" or not config.local.enabled:
+        return RuleLLM.from_yaml(config.local.script)
+    return OpenAICompatLLM(
+        base_url=config.local.base_url,
+        model=config.local.model,
+        api_key_env=config.local.api_key_env,
+        timeout_s=config.local.timeout_s,
+        temperature=config.llm.temperature,
+        max_tokens=config.llm.max_tokens,
+    )
+
+
 def build_llm(config: Config) -> LLMClient:
     provider = config.llm.provider
     if provider == "mock":
         return RuleLLM.from_yaml(config.mock.script)
-    # M8: openai-compatible / llama.cpp
-    raise ValueError(f"暂不支持的 llm.provider: {provider}（M8 接入真实模型）")
+    if provider == "openai":
+        cloud = build_cloud_llm(config)
+        if cloud is None:
+            raise ValueError("llm.provider=openai 需要 llm.base_url")
+        return cloud
+    if provider == "router":
+        cloud = build_cloud_llm(config)
+        local = build_local_llm(config)
+        probe = NetworkProbe(str(config.llm.base_url), ttl_s=config.router.probe_ttl_s)
+        return RouterLLM(
+            local=local,
+            cloud=cloud,
+            online=asyncio_probe(probe) if cloud else None,
+            complex_min_chars=config.router.complex_min_chars,
+            offline_cooldown_s=config.router.offline_cooldown_s,
+        )
+    raise ValueError(f"暂不支持的 llm.provider: {provider}")
 
 
 def build_gateway(config: Config) -> Gateway:

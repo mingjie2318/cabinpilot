@@ -289,6 +289,7 @@ $("composer").addEventListener("submit", (e) => { e.preventDefault(); send($("in
 // ---------------- Trace（SSE） ----------------
 const EVENT_STYLE = {
   run_started: ["▶", "state"], state_changed: ["·", "state"], context_built: ["▤", "ctx"],
+  llm_routed: ["🧭", "model"],
   model_responded: ["🧠", "model"], tool_call_planned: ["→", "tool"],
   tool_result: ["←", "tool"], tool_rejected: ["✗", "bad"],
   confirm_requested: ["❓", "confirm"], confirm_resolved: ["✅", "confirm"],
@@ -301,6 +302,7 @@ const EVENT_STYLE = {
 function summarize(type, p) {
   switch (type) {
     case "state_changed": return `${p.from} → ${p.to}`;
+    case "llm_routed": return `${p.route} (${p.reason})  model=${p.model}`;
     case "context_built": return `ctx ${p.context_tokens}/${p.context_budget} tok` +
       (p.dropped?.length ? `  dropped=[${p.dropped.join(",")}]` : "") +
       (p.over_budget ? "  ⚠over_budget" : "");
