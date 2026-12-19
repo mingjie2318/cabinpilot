@@ -4,7 +4,7 @@
 
 这不是「接个大模型 API 的聊天机器人」，重点在 Runtime：**状态机、工具 Schema 与安全门控、幂等与断点恢复、端云路由、评测闭环**。
 
-当前进度：**M7（50 条场景 + Prompt 注入对抗 + 崩溃恢复场景）**，M0–M7 完成。路线图见 [ARCHITECTURE.md](ARCHITECTURE.md)，演示脚本见 [docs/DEMO.md](docs/DEMO.md)。
+当前进度：**M8（真实模型接入 + 端云路由 + 离线降级 + 模型端到端评测）**，M0–M8 完成。路线图见 [ARCHITECTURE.md](ARCHITECTURE.md)，演示脚本见 [docs/DEMO.md](docs/DEMO.md)。
 
 ---
 
@@ -35,12 +35,13 @@ LLM ──提议 ToolCall──▶ Schema 校验 ──▶ Policy（代码）─
 
 ```bash
 make setup                 # uv 创建 .venv（Python 3.11）并安装依赖
-make test                  # 148 个单测（含真实 C++ 网关进程 / 真 SIGKILL 恢复 / 评测器自测 / API 冒烟）
+make test                  # 170 个单测（含真实 C++ 网关进程 / 真 SIGKILL 恢复 / 评测器自测 / API / 端云路由）
 make demo                  # 10 轮演示：多轮继承 + 确认 + 行驶门控（进程内 mock 车控）
 make gateway               # 编译 C++ 网关（零第三方依赖，离线可编）
 make gateway-demo          # 同一套 10 轮演示，但车控走真实进程边界
 make recover               # 断点恢复演示：两种崩溃时机 + 网关侧副作用计数
-make eval                  # 50 条场景评测 → reports/eval.md + eval.json
+make eval                  # 50 条 Runtime 场景 → reports/eval.md + eval.json
+make model-eval            # 真实模型端到端评测（未配置真实模型时自动跳过，不拿 mock 冒充）
 make serve                 # Web HMI：http://127.0.0.1:8000（车况卡片 + 对话 + 实时 Trace）
 
 make run Q="把空调调到24度"  # 单轮
@@ -86,6 +87,38 @@ CLI / (M6) Web HMI ── SSE
 │ gateway/ mock（进程内） | Unix Socket → C++17 网关      │
 └───────────────────────────────────────────────────────┘
 ```
+
+## 端云协同（M8）
+
+```yaml
+llm: {provider: router, base_url: https://api.deepseek.com/v1, model: deepseek-chat}
+local: {enabled: true, provider: openai, base_url: http://127.0.0.1:8080/v1, model: qwen3-4b-instruct-q4_k_m}
+```
+
+客户端用**官方 `openai` SDK**（`llm/openai_client.py` 是 60 行适配层）：一条 `base_url` 同时支持云端（DeepSeek/Qwen）与端侧（`llama.cpp --server`），429/5xx 重试退避、超时分类、typed response 都由 SDK 提供 —— 后续测 TTFT 直接用 `stream=True`。
+
+> 坦白局：我最初手写了 HTTP 客户端，理由是「零依赖 + trace 里能看到线上 JSON」。被指出不成立（SDK 支持 `base_url`，也能靠 `http_client` 拦包）后换回 SDK。手写只适合「想摸清协议」的演示，**长期维护的依赖该用成熟库**。
+
+路由是**规则优先、失败降级**（不是学习出来的模型，理由写进 trace）：
+
+| 条件 | 路由 | `reason` |
+| --- | --- | --- |
+| 云端未配置 | 本地 | `no_cloud_configured` |
+| 冷却期内（上次云端失败） | 本地 | `offline_cooldown` |
+| 在线探测失败（TCP 探测，带缓存） | 本地 + 进冷却 | `offline` |
+| 命中安全词（车门/车窗/锁） | 本地 | `high_risk` |
+| 多步/跨域（「然后」「顺便」「路上」或长句） | 云端 | `complex_task` |
+| 其余（简单车控） | 本地 | `simple_task` |
+| 云端调用失败（超时/5xx） | 本地 | `cloud_failed:<Error>` |
+
+每次决策都写进 trace：`🧭 llm_routed {"route":"local","reason":"offline","model":"mock-rule"}`。
+**降级是显式的**，不是静默换模型。
+
+**模型端到端评测**（`make model-eval`，与 50 条 Runtime 场景评测分开报）：
+
+- 12 条提示词（10 个工具 + 2 条不该调工具），看**模型自己**的工具选择准确率、完成率、端到端延迟
+- 没有配置真实模型时**直接跳过并说明原因** —— 不拿规则 mock 冒充模型成绩
+- 本仓库**没有真实模型/端侧模型的实测数字**（本机没下 GGUF、也没配 key）；代码路径、harness、报告格式都已就绪，接上 `llama.cpp --server` 或云 key 即可跑出数字。这条写在已知限制里，不编数。
 
 ## Web HMI（M6）
 
@@ -255,7 +288,7 @@ src/cabinpilot/
   api/              bus（EventBus + SSE 帧）/ server（FastAPI：chat/state/preset/runs/SSE）
 web/index.html      HMI（无构建，原生 JS + CSS，离线可用）
 docs/DEMO.md        5 分钟演示脚本（点哪里、说什么、追问落点）
-  llm/              base（协议）/ mock
+  llm/              base（协议）/ mock（规则/脚本）/ openai_compat（云+llama.cpp）/ router（端云路由）
   gateway/          base（协议）/ mock（进程内）/ client（Unix Socket）
 gateway/            Makefile + src/main.cpp + src/json_mini.h（C++17，零依赖）
 scripts/            demo-gateway.sh（起网关 → 跑同一套演示 → 收尾）
@@ -279,7 +312,7 @@ reports/            make eval 产出（gitignore）
 | M5 | 20 条场景 + 指标 + 失败分类 → `make eval` | ✅ |
 | M6 | Web HMI（车况卡片 + 确认卡片 + SSE Trace 面板） | ✅ |
 | M7 | 50 条场景 + Prompt 注入对抗 + 崩溃恢复场景 | ✅ |
-| M8 | llama.cpp + Qwen3-4B + 端云路由 + 离线降级 | 待做 |
+| M8 | OpenAI-compatible 客户端（云 + llama.cpp）+ 端云路由 + 离线降级 + 模型端到端评测 | ✅ |
 | M9 | RAG 手册问答 / MCP server / 语音（按时间取舍） | 待做 |
 
 ## 已知限制（写清楚比藏起来好）
@@ -288,6 +321,9 @@ reports/            make eval 产出（gitignore）
 - `preset` 是调试口子（`--no-preset` 可关），真实网关不会有。
 - **恢复是 at-least-once**：幂等工具靠 `idem_key` 去重；非幂等工具在「执行中崩溃」时只能标 `UNKNOWN_RESULT` 交人工，不假装 exactly-once。
 - **HMI 单进程、无鉴权**：EventBus 在进程内存里，多 worker 要换 Redis/pub-sub；本机演示够用，不能直接暴露公网。
+- **streaming / TTFT 还没接**：SDK 已经具备能力，但 `chat()` 目前是一次性返回；`02` 文档里的「TTFT ≤ 800ms」要等接上 `stream=True` 才能测。
+- **端云协同没有真实模型成绩**：路由/降级/评测 harness 都就绪并有单测（用假 HTTP 模型），但本机没跑 llama.cpp 也没配云 key —— 所以 README 里**没有**「端侧 TTFT」「本地成功率」这类数字，等接上真实模型再补。
+- **路由规则是手写启发式**：安全词/复杂词表可配置但仍是规则，不是学出来的分类器；好在每次决策都落 trace，可以按 bad case 迭代。
 - **语音还没接**：现在是文本输入（M9 才做 VAD/ASR/TTS + 打断）；HMI 里没有麦克风按钮，避免"看起来能说话其实不能"。
 - **评测 50 条**：能证明「有方法、能定位、能回归」，不能证明量产可靠；量产要几千条 + 真实路测 + 线上 trace 挖掘。
 - **场景是我自己写的**：可能有偏（偏向我已经实现的路径）。缓解：失败分类按规则归因、场景覆盖 5 类风险、每次发现 bad case 就加一条。

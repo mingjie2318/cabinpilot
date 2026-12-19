@@ -239,15 +239,45 @@ checkpoints(checkpoint_id PK, run_id, state_json, created_at)
 
 **已知边界**：恢复是 at-least-once，不是 exactly-once —— 幂等工具靠键去重，非幂等操作在执行中崩溃只能承认「结果未知」并交人工。这条写进 README，不藏。
 
-## 6. 端云协同（M8）
+## 6. 端云协同（M8 已实现）
 
-| 场景 | 路由 | 理由 |
+**一个客户端两种部署**：`llm/openai_client.py` 是**官方 `openai` SDK 的适配层**（60 行）。
+云（DeepSeek/Qwen）与端侧（`llama.cpp --server`）是同一个客户端、不同 `base_url`；
+429/5xx 的重试退避、typed response、超时分类都由 SDK 提供，后续测 TTFT 直接用 `stream=True`。
+适配层只做两件事：`Message` → SDK 入参；`ChatCompletion` → `ModelResponse`（含延迟统计），
+并把 SDK 异常统一成 `LLMError`。模型返回的 `arguments` 不是合法 JSON 时**直接 `LLMError`**
+（fail-closed，不猜模型意图）；本地端点不需要 api key，缺失时用占位符满足 SDK 校验。
+
+**路由：规则优先、失败降级、决策可见**
+
+| 条件 | 路由 | `reason` |
 | --- | --- | --- |
-| 「空调 24 度」 | 本地 | 简单、低延迟、离线可用 |
-| 「导航去虹桥，找沿途快充」 | 云端 | 多步规划、POI 检索 |
-| 断网 + 搜附近 | 拒绝/降级 | 不假装能查 |
+| 云端未配置 | local | `no_cloud_configured` |
+| 冷却期 / 在线探测失败 | local | `offline_cooldown` / `offline` |
+| 安全词（车门/车窗/锁） | local | `high_risk` |
+| 多步/跨域信号或长句 | cloud | `complex_task` |
+| 云端调用抛 `LLMError` | local | `cloud_failed:<Error>` |
+| 其余 | local | `simple_task` |
 
-接口不变，只换 `LLMClient` 实现；`provider=mock` 永远是最后的安全网。
+三条设计考量：
+
+1. **离线可用是硬约束**：`NetworkProbe` 用 TCP 连通性（不是 HTTP，便宜）带 TTL 缓存；
+   探测失败或云端失败后进入冷却期（默认 30s），期间不再白等一次超时。
+2. **安全相关不用云端**：门锁/车窗类词命中就留在端侧 —— 低延迟、确定性、可回放。
+   注意这**不是**安全边界：真正的安全判定始终在 `tools/policy.py` + 网关二次校验。
+3. **降级必须显式**：`RouterLLM` 不直接写 trace，而是把 `RouteDecision` 留在自己身上，
+   Runtime 每轮调用后 `drain_decisions()` 写 `llm_routed` 事件 —— 模型层不该知道事件流的存在。
+
+**两套评测，回答两个问题**
+
+| 命令 | 模型决策来自 | 回答的问题 | 报告 |
+| --- | --- | --- | --- |
+| `make eval` | 场景脚本给定 | 系统给定决策后做对了吗（50 条） | `reports/eval.md` |
+| `make model-eval` | 真实模型自己 | 模型自己选得对吗、多快（12 条提示词） | `reports/model-eval.md` |
+
+`model-eval` 在 `llm.provider=mock` 时**跳过并说明原因**：规则 mock 不代表模型能力。
+本仓库没有真实模型/端侧模型的实测数字 —— harness 已用假 HTTP 模型测过（`tests/test_model_eval.py`、
+`tests/test_llm_provider.py`），接上真实模型后跑同一条命令即可产出数字。
 
 ## 7. 关键取舍
 
@@ -258,6 +288,7 @@ checkpoints(checkpoint_id PK, run_id, state_json, created_at)
 | SQLite | 单机、事务、可 `sqlite3` 直接检查 | 不适合横向扩展（Demo 也不需要） |
 | pydantic 做 Schema | 校验与文档同源 | 依赖 pydantic；比手写 jsonschema 少一半代码 |
 | mock 优先 | 单测/评测必须确定性；演示要能离线 | mock 的能力 ≠ 真实模型能力，评测数字分开报 |
+| 模型客户端用**官方 `openai` SDK**（只写 60 行适配） | 一条 `base_url` 就同时支持云与 llama.cpp；自带 429/5xx 重试与退避、typed response、超时分类、连接池；后续 streaming/TTFT 不用自己写 | 我最初手写了一个 HTTP 客户端，理由是「零依赖 + 想看线上 JSON」——**被评审指出不成立**（SDK 支持 base_url，且能拦包）。教训：演示项目可以手写来学协议，但**生产/长期维护的依赖就该用成熟的库**；手写只在需要 SDK 覆盖不到的能力时才值得 |
 
 ## 8. 上下文管理（M1 已实现）
 
@@ -392,5 +423,4 @@ Runtime → EventStream ─┬─ JsonlSink      traces/*.jsonl
 
 ## 11. 路线图上的设计位
 
-- **M8 端云**：`LLMClient` 加 openai-compatible / llama.cpp 两个实现；路由按「任务类型 + 网络 + 风险」决定；断网时核心车控走本地小模型或规则。这时的评测要**再加一套真实模型端到端指标**（TTFT、工具选择准确率、p95），与本节的 Runtime 指标分开报。
 - **M9 加分项**：RAG（手册问答，必须带引用）/ MCP server（暴露工具，安全与编排仍留在 Runtime）/ 语音链路（VAD + 流式 ASR + 打断，`voice/` 独立于 Runtime）。
