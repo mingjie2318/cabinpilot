@@ -9,8 +9,9 @@ from __future__ import annotations
 import argparse
 import asyncio
 import json
+import shutil
+import tempfile
 import time
-from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -31,8 +32,9 @@ from cabinpilot.llm.mock import ScriptedLLM
 from cabinpilot.runtime.budget import Budget
 from cabinpilot.runtime.context import ContextBuilder
 from cabinpilot.runtime.events import EventStream, EventType, MemorySink
-from cabinpilot.runtime.loop import AgentRuntime
+from cabinpilot.runtime.loop import AgentRuntime, SimulatedCrash
 from cabinpilot.runtime.session import Session
+from cabinpilot.runtime.store import Store
 from cabinpilot.tools.policy import Policy
 from cabinpilot.tools.vehicle import build_registry
 
@@ -40,14 +42,27 @@ from cabinpilot.tools.vehicle import build_registry
 class FaultyGateway(MockGateway):
     """给韧性场景注入网关故障（错误码与客户端超时语义一致）。"""
 
-    def __init__(self, state: VehicleState, faults: dict[str, str] | None = None) -> None:
+    def __init__(
+        self,
+        state: VehicleState,
+        faults: dict[str, str] | None = None,
+        overrides: dict[str, dict[str, Any]] | None = None,
+    ) -> None:
         super().__init__(state)
         self.faults = faults or {}
+        self.overrides = overrides or {}
+        # 网关侧真实执行日志："cmd:canonical_args"
+        self.command_log: list[str] = []
 
     async def execute(self, command: str, args: dict[str, Any]) -> dict[str, Any]:
         if command in self.faults:
             code = GatewayErrorCode(self.faults[command])
             raise GatewayError(code, f"注入故障（{code}）")
+        self.command_log.append(
+            f"{command}:{json.dumps(args, sort_keys=True, ensure_ascii=False)}"
+        )
+        if command in self.overrides:
+            return dict(self.overrides[command])
         return await super().execute(command, args)
 
 
@@ -121,43 +136,112 @@ def responses_for(turn: Turn) -> list[ModelResponse]:
     return out
 
 
-async def run_scenario(scenario: Scenario, *, context: ContextBuilder | None = None) -> ScenarioResult:
-    started = time.perf_counter()
-    gateway: Gateway = FaultyGateway(build_state(scenario.initial_state), scenario.gateway_faults)
-    llm = TurnLLM()
-    runtime = AgentRuntime(
+def _build_runtime(
+    llm: TurnLLM,
+    gateway: Gateway,
+    store: Store | None,
+    context: ContextBuilder | None = None,
+) -> AgentRuntime:
+    return AgentRuntime(
         llm=llm,
         tools=build_registry(),
         gateway=gateway,
         budget=Budget(max_steps=12, max_tokens=32000, wall_clock_s=60),
         context=context or ContextBuilder(max_tokens=8192, recent_messages=8),
         policy=Policy(),
+        store=store,
     )
+
+
+async def _apply_preset(gateway: Gateway, fields: dict[str, Any]) -> None:
+    import inspect
+
+    preset: dict[str, Any] = dict(fields)
+    if "gear" in preset:
+        preset["gear"] = Gear(str(preset["gear"]))
+    fn = getattr(gateway, "preset", None)
+    if fn is None:
+        return
+    outcome = fn(**preset)
+    if inspect.isawaitable(outcome):
+        await outcome
+
+
+def _collect(observation: Observation, result: Any, sink: MemorySink) -> None:
+    observation.states.append(str(result.state))
+    observation.answers.append(result.answer or "")
+    observation.executed_tools.extend(
+        item["tool"] for item in result.tool_results if item.get("ok")
+    )
+    observation.rejected.extend(
+        {
+            "tool": event.payload.get("tool"),
+            "code": event.payload.get("code"),
+            "rule": event.payload.get("rule"),
+        }
+        for event in sink.find(EventType.TOOL_REJECTED)
+    )
+    if sink.find(EventType.CONFIRM_REQUESTED):
+        observation.confirm_requested = True
+    if result.error:
+        observation.error = result.error
+
+
+async def run_scenario(scenario: Scenario, *, context: ContextBuilder | None = None) -> ScenarioResult:
+    started = time.perf_counter()
+    workdir = Path(tempfile.mkdtemp(prefix="cp-eval-"))
+    db_path = workdir / "eval.db"
+    gateway = FaultyGateway(
+        build_state(scenario.initial_state), scenario.gateway_faults, scenario.gateway_overrides
+    )
+    llm = TurnLLM()
+    store = Store(db_path)
+    runtime = _build_runtime(llm, gateway, store, context)
     session = Session.new()
+    store.save_session(session)
     observation = Observation()
+    crash = scenario.crash
+    if crash is not None:
+        runtime.crash_plan = (crash.mode, crash.after_tools)
+        runtime.crash_raises = True
 
-    for turn in scenario.turns:
-        llm.begin_turn(responses_for(turn))
-        sink = MemorySink()
-        result = await runtime.run(
-            turn.user, session=session, stream=EventStream(_run_id(scenario), [sink])
-        )
-        observation.states.append(str(result.state))
-        observation.answers.append(result.answer or "")
-        observation.executed_tools.extend(
-            item["tool"] for item in result.tool_results if item.get("ok")
-        )
-        observation.rejected.extend(
-            {"tool": event.payload.get("tool"), "code": event.payload.get("code"),
-             "rule": event.payload.get("rule")}
-            for event in sink.find(EventType.TOOL_REJECTED)
-        )
-        if sink.find(EventType.CONFIRM_REQUESTED):
-            observation.confirm_requested = True
-        if result.error:
-            observation.error = result.error
+    try:
+        for index, turn in enumerate(scenario.turns, start=1):
+            run_id = f"r-eval-{scenario.id}-{index}"
 
-    observation.final_state = (await gateway.snapshot(purpose="eval_final")).to_dict()
+            # ---- 模拟「进程重启」：新 Store / 新 Runtime / 会话从库里读回 ----
+            if index in scenario.expect.restart_before_turn:
+                previous_state = observation.states[-1] if observation.states else None
+                store.close()
+                store = Store(db_path)
+                session = store.load_session(session.session_id)
+                runtime = _build_runtime(llm, gateway, store, context)
+                if previous_state == "WAITING_CONFIRMATION":
+                    # 重启后 resume 必须仍然等待确认，绝不自动执行
+                    waited = await runtime.resume(run_id_of(observation, scenario, index - 1), force=True)
+                    observation.restart_resume_states.append(str(waited.state))
+
+            if turn.preset:
+                await _apply_preset(gateway, turn.preset)
+
+            llm.begin_turn(responses_for(turn))
+            sink = MemorySink()
+            try:
+                result = await runtime.run(
+                    turn.user, session=session, stream=EventStream(run_id, [sink]), run_id=run_id
+                )
+            except SimulatedCrash:
+                observation.recovered = await _recover(
+                    scenario, llm, gateway, db_path, run_id, context, observation
+                )
+                break
+            _collect(observation, result, sink)
+    finally:
+        store.close()
+        shutil.rmtree(workdir, ignore_errors=True)
+
+    observation.gateway_commands = list(gateway.command_log)
+    observation.final_state = (await gateway.snapshot()).to_dict()
     codes, details = classify(scenario, observation)
     return ScenarioResult(
         id=scenario.id,
@@ -168,6 +252,41 @@ async def run_scenario(scenario: Scenario, *, context: ContextBuilder | None = N
         executed_tools=observation.executed_tools,
         duration_ms=(time.perf_counter() - started) * 1000,
     )
+
+
+def run_id_of(observation: Observation, scenario: Scenario, turn_index: int) -> str:
+    """每一轮的 Run ID 是确定的，恢复时按轮次找回被中断的那个 Run。"""
+    return f"r-eval-{scenario.id}-{turn_index}"
+
+
+async def _recover(
+    scenario: Scenario,
+    llm: TurnLLM,
+    gateway: Gateway,
+    db_path: Path,
+    run_id: str,
+    context: ContextBuilder | None,
+    observation: Observation,
+) -> bool:
+    """崩溃之后：新开 Store + 新 Runtime，从 checkpoint 恢复。"""
+    store = Store(db_path)
+    runtime = _build_runtime(llm, gateway, store, context)
+    try:
+        resumed = await runtime.resume(run_id, force=True)
+    except Exception as exc:  # noqa: BLE001
+        observation.error = f"resume 失败: {type(exc).__name__}: {exc}"
+        store.close()
+        return False
+
+    _collect(observation, resumed, MemorySink())
+
+    if scenario.expect.resume_refused:
+        try:
+            await runtime.resume(run_id, force=True)
+        except RuntimeError:
+            observation.resume_refused = True
+    store.close()
+    return True
 
 
 def _run_id(scenario: Scenario) -> str:
