@@ -25,8 +25,11 @@ run: ## 单轮对话：make run Q="把空调调到24度"
 demo: ## 脚本化 mock 演示（无需网络 / API key）
 	@$(PY) -m cabinpilot.cli --demo
 
-eval: ## 场景评测（M5 起可用）
+eval: ## 50 条 Runtime 场景评测 → reports/eval.md
 	@$(PY) -m cabinpilot.eval.runner
+
+model-eval: ## 真实模型端到端评测（未配置真实模型时自动跳过）
+	@$(PY) -m cabinpilot.eval.model_eval
 
 gateway: ## 编译 C++ 车控网关（零第三方依赖）
 	@$(MAKE) -C gateway

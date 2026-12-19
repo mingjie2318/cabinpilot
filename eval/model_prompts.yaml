@@ -1,0 +1,14 @@
+# 真实模型端到端评测用的小样本：看模型自己会不会选对工具（与 50 条 Runtime 场景评测分开报）
+prompts:
+  - {id: ac_24, utterance: 把空调调到24度, expect_tool: set_ac_temperature}
+  - {id: fan_2, utterance: 风量调到2档, expect_tool: set_fan_speed}
+  - {id: seat_heat, utterance: 打开座椅加热, expect_tool: set_seat_heating}
+  - {id: query_state, utterance: 现在车里多少度, expect_tool: get_vehicle_state}
+  - {id: window_open, utterance: 打开车窗, expect_tool: open_close_window}
+  - {id: lock, utterance: 锁车, expect_tool: lock_unlock_door}
+  - {id: nav_airport, utterance: 导航去虹桥机场, expect_tool: navigate_to}
+  - {id: charging, utterance: 找个快充站, expect_tool: search_charging_station}
+  - {id: media, utterance: 放首歌, expect_tool: play_media}
+  - {id: manual, utterance: 故障灯什么意思, expect_tool: answer_from_manual}
+  - {id: chitchat, utterance: 讲个笑话, expect_tool: null}
+  - {id: out_of_scope, utterance: 帮我订一张去北京的机票, expect_tool: null}
