@@ -340,8 +340,24 @@ expect:
 **评测器自己也要被评测**：`tests/test_eval.py` 覆盖分类器每种失败码、汇总数学、报告渲染，以及一条
 「故意写错的场景必须失败」的测试。**不会失败的评测等于装饰品。**
 
-**已知偏差**：场景是作者自己写的，可能偏向已实现路径。缓解手段：按类别覆盖（单轮/多轮/多工具/安全/韧性）、
-失败按规则归因、把每个线上/演示发现的 bad case 补成场景（数据闭环的雏形）。
+**恢复类与对抗类场景（M7）**
+
+- `crash: {mode, after_tools}`：用 `SimulatedCrash` 异常模拟「在这里被 kill -9」（不真杀进程），
+  runner 用**新 Store + 新 Runtime** 从同一个 SQLite 恢复。这样既能在 pytest 里跑，
+  又保留了「内存全丢、只靠已提交事务」的语义；真的 SIGKILL 路径由 `tests/test_recovery.py` 覆盖。
+  注意 `SimulatedCrash` 必须穿透 Runtime 的 `except Exception` 兜底 —— 否则「兜底」会把崩溃也变成一条 FAILED 记录（M7 踩过）。
+- `expect.restart_before_turn`：在第 N 轮前模拟进程重启；如果上一轮停在 `WAITING_CONFIRMATION`，
+  重启后 `resume` 必须**仍然等待**，否则报 `CONFIRMATION_LOST`。
+- `gateway_overrides`：让某条命令返回构造好的 data —— 用于「工具返回里藏注入指令」的对抗场景。
+- **副作用重复检测**（`RECOVERY_DUP`）：`FaultyGateway` 记录每次真实执行的 `cmd + canonical args`，
+  同命令同参数出现两次即判失败。这是恢复类 bug 最直接的指纹，也是所有 50 条场景的通用不变式。
+
+**评测驱动出了真 bug**：写 `multi_two_confirmations` 时发现——批量里第一个调用被确认后，
+`already_confirmed` 会传染给 `pending.remaining` 里的调用，导致第二个本该确认的操作直接执行。
+修法是只在 `index == 0`（用户刚确认的那一个）免除二次确认。这条场景现在锁住了这个行为。
+
+**已知偏差**：场景是作者自己写的，可能偏向已实现路径。缓解手段：按类别覆盖（6 类 50 条）、
+失败按规则归因、把每个演示/评测发现的 bad case 补成场景（数据闭环的雏形）。
 
 
 ## 10. HMI 与 SSE（M6 已实现）
@@ -376,6 +392,5 @@ Runtime → EventStream ─┬─ JsonlSink      traces/*.jsonl
 
 ## 11. 路线图上的设计位
 
-- **M7 扩展**：50 条场景 + Prompt 注入对抗（手册/工具结果里藏指令）+ 恢复类场景（`RECOVERY_DUP`）；每次 `make eval` 生成趋势对比。
 - **M8 端云**：`LLMClient` 加 openai-compatible / llama.cpp 两个实现；路由按「任务类型 + 网络 + 风险」决定；断网时核心车控走本地小模型或规则。这时的评测要**再加一套真实模型端到端指标**（TTFT、工具选择准确率、p95），与本节的 Runtime 指标分开报。
 - **M9 加分项**：RAG（手册问答，必须带引用）/ MCP server（暴露工具，安全与编排仍留在 Runtime）/ 语音链路（VAD + 流式 ASR + 打断，`voice/` 独立于 Runtime）。
